@@ -260,9 +260,15 @@ pub fn run() {
       // Enforce + verify pragmas once the pool exists. The pool is created
       // lazily by the plugin on first frontend use (Database.load), so retry
       // briefly. Spawned: NEVER blocks or fails a command path.
+      // BUGS 30.09: 30 × 500 ms (15 s) was not enough — a cold dev build or a
+      // slow first paint can beat it, the writer then NEVER manages itself,
+      // and every write command (`save_progress`, `db_exec`, `thumb_record`)
+      // PANICS the tokio worker ("state() called before manage()") and the
+      // frontend sees a dead IPC. Retry for two minutes; the writer is also
+      // spawned lazily on first use as a belt-and-braces path.
       let handle = app.handle().clone();
       tauri::async_runtime::spawn(async move {
-        for _ in 0..30 {
+        for _ in 0..240 {
           tokio::time::sleep(std::time::Duration::from_millis(500)).await;
           if let Ok(pool) = commands::pool_for(&handle).await {
             let _ = sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await;

@@ -67,7 +67,8 @@ pub async fn save_progress(
     position_ms: i64,
     duration_ms: Option<i64>,
 ) -> Result<(), String> {
-    app.state::<crate::writer::DbWriter>()
+    writer_for(&app)
+        .await?
         .progress(id, position_ms, duration_ms)
         .await;
     Ok(())
@@ -534,7 +535,8 @@ pub async fn thumb_record(
     width: Option<i64>,
     height: Option<i64>,
 ) -> Result<(), String> {
-    app.state::<crate::writer::DbWriter>()
+    writer_for(&app)
+        .await?
         .thumb_ok(crate::writer::ThumbOkItem {
             media_id: id,
             thumb_path,
@@ -573,13 +575,9 @@ pub async fn db_exec(
         return Err("statement out of bounds".into());
     }
 
-    use tauri::Manager;
     // Owned statement text: the previous `Box::leak` leaked one string per UI
     // write (every heart click) for the whole session.
-    app.state::<crate::writer::DbWriter>()
-        .inner()
-        .exec(sql, params)
-        .await
+    writer_for(&app).await?.exec(sql, params).await
 }
 use crate::volumes::{self, VolumeInfo};
 use crate::watch::{spawn_watcher, WatcherRegistry};
@@ -605,6 +603,28 @@ pub async fn pool_for(app: &AppHandle) -> Result<SqlitePool, String> {
         Some(DbPool::Sqlite(p)) => Ok(p.clone()),
         _ => Err("database not initialized".to_string()),
     }
+}
+
+/// The single writer, spawned on first use (BUGS 30.09).
+///
+/// The startup task in `lib.rs` manages the writer once the sql-plugin pool
+/// exists — but that pool is created by the FRONTEND's first `Database.load`,
+/// and when that lands after the 15 s retry budget, the writer never managed
+/// itself and every write command PANICKED the tokio worker (`state() called
+/// before manage()`), surfacing as a dead IPC for the player's progress saves.
+/// This path makes the first write self-healing: if the writer is absent but
+/// the pool exists, spawn it right here; if neither exists yet, fail with a
+/// normal `Err` the frontend already handles.
+pub async fn writer_for(app: &AppHandle) -> Result<crate::writer::DbWriter, String> {
+    use tauri::Manager;
+    if let Some(w) = app.try_state::<crate::writer::DbWriter>() {
+        return Ok(w.inner().clone());
+    }
+    let pool = pool_for(app).await?;
+    let w = crate::writer::spawn(app.clone(), pool);
+    app.manage(w.clone());
+    log::info!("single-writer db task started (lazy, on first write)");
+    Ok(w)
 }
 
 /// Best-effort capacity numbers for a root path (uses its owning drive).
@@ -1254,7 +1274,8 @@ pub async fn list_excluded(app: AppHandle) -> Result<Vec<ExcludedFolderRow>, Str
 /// scan. Written through the single writer, like every other write (S1.12).
 #[tauri::command]
 pub async fn exclude_folder(app: AppHandle, root_id: i64, path: String) -> Result<(), String> {
-    app.state::<crate::writer::DbWriter>()
+    writer_for(&app)
+        .await?
         .folder_exclusion(root_id, trim_dir(&path), true)
         .await;
     Ok(())
@@ -1263,7 +1284,8 @@ pub async fn exclude_folder(app: AppHandle, root_id: i64, path: String) -> Resul
 /// The restore path: the folder is scanned and shown again.
 #[tauri::command]
 pub async fn restore_folder(app: AppHandle, root_id: i64, path: String) -> Result<(), String> {
-    app.state::<crate::writer::DbWriter>()
+    writer_for(&app)
+        .await?
         .folder_exclusion(root_id, trim_dir(&path), false)
         .await;
     Ok(())

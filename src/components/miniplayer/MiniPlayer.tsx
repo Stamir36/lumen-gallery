@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
-import { Pause, PictureInPicture2, Play, RotateCcw, RotateCw, X } from "lucide-react";
+import { Pause, ArrowLeft, PictureInPicture2, Play, RotateCcw, RotateCw, X } from "lucide-react";
 import type { MediaRow } from "@/lib/api";
 import { useMediaSource } from "@/lib/mediaSource";
 import { tauriAvailable } from "@/lib/assets";
@@ -20,19 +20,21 @@ import { cn } from "@/lib/utils";
  * through `mini_return`; `mini_note_position` keeps a recent fallback in Rust
  * so even Alt+F4 resumes correctly.
  *
- * BUGS 29.09: the window is now PURE video — no top strip, no caption. The
- * whole window drags: the video surface carries `data-tauri-drag-region` and
- * every control layer swallows mousedown, so grabbing any empty spot moves
- * the window while buttons keep working. Double-click still toggles playback
- * (a drag uses buttons 1 + movement, a double-click two clean presses).
+ * BUGS 30.09 round 2: the window is PURE video — no top strip, no caption.
+ * Drag works from ANY spot (the video included): an overlay ABOVE the video
+ * calls `startDragging()` on left-mousedown. The previous attempt put
+ * data-tauri-drag-region divs BEHIND the <video> — they never received a
+ * single event, so the window did not move. Double-click still toggles
+ * playback (same pattern WindowTitleBar's DragRegion uses).
  *
- * Timeline fix (same report): the scrubber never left the viewport — the bug
- * was pointer CAPTURE aimed at `e.target`, which is the thumb <span> under
- * the cursor; the thumb re-renders mid-drag, the capture dies, and the next
- * pointermove fired on the window with `scrubbing` still true while the
- * handler read a stale rect. Now capture is taken on the TRACK element (a
- * stable parent), the ratio is clamped to [0,1] EVERYWHERE, and a window
- * pointerup fallback releases the drag even when the element missed the event.
+ * A round back button (top-left) returns to the main window — discovered by
+ * mouse users who never find Esc or the tiny X in the pill (user note).
+ *
+ * Timeline fix (same report, round 2): HOVERING must not move the fill — the
+ * previous code published the hovered position as the fill itself, so a
+ * hover near the end read as "the bar jumped to full". The fill only follows
+ * the pointer while the button is held (a real scrub); release commits the
+ * seek.
  */
 
 interface MiniPayload {
@@ -68,7 +70,9 @@ export default function MiniPlayer() {
   const [time, setTime] = useState(0);
   const [total, setTotal] = useState(0);
   const [chrome, setChrome] = useState(true);
-  const [seekPreview, setSeekPreview] = useState<number | null>(null);
+  // HOVER must not move the fill (user note: "при наведении сразу становится
+  // полным") — the scrubber publishes nothing on hover now. A future hover
+  // preview bubble will reintroduce local state here.
 
   // poll for the injected payload (also catches a second hand-off into an
   // already-open mini window, where eval mutates the var after mount)
@@ -162,13 +166,14 @@ export default function MiniPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload]);
 
-  // BUGS 29.09: a pointerup outside the scrubber (fast flick off the pill)
+  // BUGS 30.09: a pointerup outside the scrubber (fast flick off the pill)
   // used to leave `scrubbing` true forever — the timeline then chased the
-  // cursor until a click landed back on it. Window-level safety net.
+  // cursor until a click landed back on it. Window-level safety net. NOTE: it
+  // must not COMMIT a seek — commit belongs to the scrubber's own pointerup;
+  // this only releases the held state.
   useEffect(() => {
     const release = () => {
       scrubbing.current = false;
-      setSeekPreview(null);
     };
     window.addEventListener("pointerup", release);
     window.addEventListener("blur", release);
@@ -207,11 +212,14 @@ export default function MiniPlayer() {
   };
 
   const name = row ? (row.path.split(/[\\/]/).pop() ?? "") : "";
-  const progress = total > 0 ? Math.min(1, time / total) : 0;
-  const shown = Math.max(0, Math.min(1, seekPreview ?? progress));
+  const progress = total > 0 ? Math.max(0, Math.min(1, time / total)) : 0;
 
-  /** swallow mousedown so controls never begin a window drag */
-  const stop = (e: React.MouseEvent) => e.stopPropagation();
+  /** manual window drag — reliable where the passive drag-region attribute
+   *  was not: the overlay sits ABOVE the video and owns the mousedown */
+  const startDrag = (e: React.MouseEvent) => {
+    if (!isDesktop || !tauriAvailable() || e.button !== 0) return;
+    void getCurrentWindow().startDragging();
+  };
 
   return (
     <div
@@ -220,22 +228,6 @@ export default function MiniPlayer() {
       onPointerMove={poke}
       onPointerDown={poke}
     >
-      {/* the video IS the window: pure frame, no strip, no caption. The drag
-          region behind the video moves the window from any empty spot; the
-          <video> itself stays transparent to drags so double-click toggles
-          playback. Edge strips (top/bottom) drag too — they are outside the
-          letterboxed content, so no gesture conflicts. */}
-      <div data-tauri-drag-region={isDesktop ? "true" : undefined} className="absolute inset-0" />
-
-      {/* top edge drag strip — grabs like a title bar, hides with chrome */}
-      <div
-        data-tauri-drag-region={isDesktop ? "true" : undefined}
-        className={cn(
-          "absolute inset-x-0 top-0 z-10 h-8 transition-opacity duration-[200ms]",
-          chrome ? "opacity-100" : "opacity-0",
-        )}
-      />
-
       <div
         className="relative z-10 min-h-0 flex-1"
         onDoubleClick={isDesktop ? togglePlay : undefined}
@@ -275,6 +267,29 @@ export default function MiniPlayer() {
           </div>
         )}
 
+        {/* back to the main window — top-left, where a back arrow belongs */}
+        <button
+          type="button"
+          aria-label={t("mini.return")}
+          title={t("mini.return")}
+          onClick={handBack}
+          className={cn(
+            "absolute left-2 top-2 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-tsecondary backdrop-blur-md transition-all duration-[200ms] hover:bg-black/65 hover:text-tprimary",
+            chrome ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
+        >
+          <ArrowLeft size={16} />
+        </button>
+
+        {/* drag surface ABOVE the video: grabbing any spot on the frame moves
+            the window (the old passive drag-region divs sat behind the video
+            and never got an event — BUGS 30.09). Double-click toggles play. */}
+        <div
+          className="absolute inset-0 z-[5] cursor-default"
+          onMouseDown={startDrag}
+          onDoubleClick={isDesktop ? togglePlay : undefined}
+        />
+
         {/* ---------- one floating glass control pill (whitelisted blur) ---------- */}
         <div
           className={cn(
@@ -284,7 +299,7 @@ export default function MiniPlayer() {
         >
           <div
             className="flex flex-col gap-1.5 rounded-[16px] px-3 pb-2.5 pt-2"
-            onMouseDown={stop}
+            onMouseDown={(e) => e.stopPropagation()}
             style={{
               background: "linear-gradient(180deg, rgba(14,14,18,.68), rgba(14,14,18,.55))",
               backdropFilter: "blur(28px) saturate(1.4)",
@@ -308,8 +323,9 @@ export default function MiniPlayer() {
             </div>
 
             {/* Material You scrubber: 4px track, accent fill, white thumb.
-                Capture lives on the TRACK (stable node), ratios are clamped
-                centrally — the fly-off bug. */}
+                HOVER never moves the fill (user note: "при наведении сразу
+                становится полным") — only a held pointer scrubs, release
+                commits. Capture on the TRACK (stable node), clamped ratio. */}
             <div
               role="slider"
               aria-label={t("player.seek")}
@@ -318,31 +334,23 @@ export default function MiniPlayer() {
               aria-valuenow={Math.round(time)}
               tabIndex={0}
               onPointerDown={(e) => {
+                if (!total) return;
                 scrubbing.current = true;
                 e.currentTarget.setPointerCapture?.(e.pointerId);
                 const rect = e.currentTarget.getBoundingClientRect();
-                const ratio = ratioIn(e.clientX, rect);
-                setTime(ratio * total);
-                setSeekPreview(ratio * total);
+                setTime(ratioIn(e.clientX, rect) * total);
               }}
               onPointerMove={(e) => {
+                if (!scrubbing.current || !total) return;
                 const rect = e.currentTarget.getBoundingClientRect();
-                const ratio = ratioIn(e.clientX, rect);
-                if (!scrubbing.current) {
-                  setSeekPreview(ratio * total);
-                  return;
-                }
-                setTime(ratio * total);
+                setTime(ratioIn(e.clientX, rect) * total);
               }}
               onPointerUp={(e) => {
+                if (!scrubbing.current) return;
                 scrubbing.current = false;
                 const rect = e.currentTarget.getBoundingClientRect();
                 seekRatio(ratioIn(e.clientX, rect));
-                setSeekPreview(null);
                 poke();
-              }}
-              onPointerLeave={() => {
-                if (!scrubbing.current) setSeekPreview(null);
               }}
               onLostPointerCapture={() => {
                 scrubbing.current = false;
@@ -352,12 +360,12 @@ export default function MiniPlayer() {
               <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-pill bg-white/15">
                 <div
                   className="absolute inset-y-0 left-0 rounded-pill bg-accent"
-                  style={{ width: `${shown * 100}%` }}
+                  style={{ width: `${progress * 100}%` }}
                 />
               </div>
               <span
                 className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_10px_rgba(0,0,0,.55)] transition-transform duration-[140ms] group-hover:scale-110"
-                style={{ left: `${shown * 100}%` }}
+                style={{ left: `${progress * 100}%` }}
               />
             </div>
 
