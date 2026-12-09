@@ -29,6 +29,8 @@ export const ACCENTS: AccentPreset[] = [
   { id: "fuchsia", hex: "#F45BD8", labelKey: "settings.accent_fuchsia" },
 ];
 
+import { applyTheme, cachedThemeId, currentTheme } from "./theme";
+
 export const ACCENT_KEY = "accent";
 export const DEFAULT_ACCENT = ACCENTS[0].hex;
 /** paint-only cache key (never the source of truth) */
@@ -45,12 +47,16 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** Writes the accent triple on `:root`. Safe to call before React mounts. */
+/**
+ * Writes the accent on `:root`. Safe to call before React mounts.
+ *
+ * The accent is the M3 SEED, so this delegates to `applyTheme` with the theme
+ * that is currently painted: the accent triple, the tonal roles and the tinted
+ * surfaces are all derived there in one pass (a light theme darkens the seed
+ * before it becomes the primary role).
+ */
 export function applyAccent(hex: string): void {
-  const root = document.documentElement;
-  root.style.setProperty("--accent", hex);
-  root.style.setProperty("--accent-soft", hexToRgba(hex, 0.16));
-  root.style.setProperty("--accent-strong", hexToRgba(hex, 0.4));
+  applyTheme(currentTheme().id, hex);
   try {
     localStorage.setItem(ACCENT_CACHE_KEY, hex);
   } catch {
@@ -66,10 +72,8 @@ export function applyCachedAccent(): void {
   } catch {
     hex = DEFAULT_ACCENT;
   }
-  const root = document.documentElement;
-  root.style.setProperty("--accent", hex);
-  root.style.setProperty("--accent-soft", hexToRgba(hex, 0.16));
-  root.style.setProperty("--accent-strong", hexToRgba(hex, 0.4));
+  // theme first: the seed is tinted/polarity-adjusted by the painted theme
+  applyTheme(cachedThemeId(), hex);
 }
 
 /** True when `hex` matches one of the presets (used for the active ring). */

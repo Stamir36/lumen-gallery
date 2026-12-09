@@ -83,6 +83,16 @@ export function useFolders(rootId: number | null, dir: string | null, enabled: b
   });
 }
 
+/** Pinned folders (Favourites view + the star state in the tree/cards). */
+export function useFavoriteFolders(enabled = true) {
+  return useQuery({
+    queryKey: ["favorite-folders"],
+    enabled,
+    staleTime: 15_000,
+    queryFn: () => api.listFavoriteFolders(),
+  });
+}
+
 /** Rows currently needed by the grid (visible range + prefetch margin). */
 export function collectThumbCandidates(rows: MediaRow[], start: number, end: number) {
   const from = Math.max(0, start - 40);

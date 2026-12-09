@@ -9,7 +9,9 @@ export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 
 /**
- * Dialog v2 (DESIGN.md v2 §10): glass elev-3, radius-card, generous padding.
+ * Material 3 dialog: extra-large shape (28dp), the HIGH tonal container
+ * (surface-container-high) instead of a flat panel, 24dp padding, headline
+ * type on the title and a tonal close button with the M3 state layer.
  */
 export const DialogContent = forwardRef<
   ElementRef<typeof DialogPrimitive.Content>,
@@ -24,10 +26,10 @@ export const DialogContent = forwardRef<
         // the dialog takes focus when it opens — no ring on the panel itself
         data-no-ring
         className={cn(
-          // solid surface-2 chrome, radius 20, border white/6, deep shadow (v2.2 §3.2)
           "fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2",
-          "rounded-[20px] border border-white/[.06] bg-surface-2 p-8",
-          "shadow-[0_16px_48px_rgba(0,0,0,.5)] focus:outline-none",
+          "rounded-[var(--md-shape-xl)] bg-[var(--md-surface-container-high)] p-7",
+          "shadow-[0_8px_12px_6px_rgba(0,0,0,.15),0_4px_8px_3px_rgba(0,0,0,.3)]",
+          "focus:outline-none",
           className,
         )}
         {...props}
@@ -35,9 +37,10 @@ export const DialogContent = forwardRef<
         {children}
         <DialogPrimitive.Close
           aria-label={t("titlebar.close")}
-          className="absolute right-5 top-5 inline-flex h-10 w-10 items-center justify-center rounded-control text-tsecondary transition-all duration-[160ms] hover:bg-surface-2 hover:text-tprimary active:scale-[.97]"
+          data-ripple=""
+          className="m3-state absolute right-4 top-4 inline-flex h-10 w-10 items-center justify-center rounded-full text-[color:var(--md-on-surface-variant)] transition-colors duration-[var(--md-dur-short)] hover:text-[color:var(--md-on-surface)]"
         >
-          <X size={16} />
+          <X size={18} />
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
@@ -46,7 +49,7 @@ export const DialogContent = forwardRef<
 DialogContent.displayName = "DialogContent";
 
 export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("mb-6 flex flex-col gap-1.5", className)} {...props} />;
+  return <div className={cn("mb-6 flex flex-col gap-1.5 pr-10", className)} {...props} />;
 }
 
 export const DialogTitle = forwardRef<
@@ -55,7 +58,7 @@ export const DialogTitle = forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Title
     ref={ref}
-    className={cn("text-lg font-semibold text-tprimary", className)}
+    className={cn("text-[22px] font-normal leading-7 text-[color:var(--md-on-surface)]", className)}
     {...props}
   />
 ));
@@ -67,7 +70,7 @@ export const DialogDescription = forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Description
     ref={ref}
-    className={cn("text-sm text-tsecondary", className)}
+    className={cn("text-sm text-[color:var(--md-on-surface-variant)]", className)}
     {...props}
   />
 ));

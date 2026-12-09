@@ -5,6 +5,13 @@ import { getDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import { tauriAvailable } from "@/lib/assets";
 import { ACCENT_KEY as ACCENT_SETTING_KEY, DEFAULT_ACCENT, applyAccent } from "@/lib/accent";
+import {
+  DEFAULT_THEME,
+  THEME_KEY,
+  applyTheme,
+  readTheme,
+  type ThemeId,
+} from "@/lib/theme";
 import { applyVideoFilter } from "@/lib/colorCorrection";
 
 /**
@@ -25,6 +32,14 @@ export const DENSITY_KEY = "grid_density";
 /** Card hover micro-motion (lift + inner scale), default ON. OFF = a still
  *  grid: only the gradient/chips reveal on hover. */
 export const CARD_HOVER_KEY = "card_hover";
+/**
+ * Animated gradient edge on card hover (Settings › Appearance), default ON.
+ *
+ * The `2` suffix is deliberate: the edge used to default OFF, so installs that
+ * never touched the toggle still carry a stored "false" under the old key.
+ * A fresh key hands everyone the new default, and an explicit OFF still sticks.
+ */
+export const CARD_GLOW_KEY = "card_glow2";
 /** Text is selectable anywhere (search/path fields always keep it). OFF =
  *  nothing in the app hints at a web page — no I-beam, no selection. */
 export const TEXT_SELECTION_KEY = "ui_text_selection";
@@ -146,11 +161,43 @@ export type CollageFit = "contain" | "cover";
 /**
  * P4 — main-screen layout (Settings › Appearance).
  *  - `classic`: sidebar + one library bar (default);
- *  - `rail`:    full-width header + permanent 64px icon rail + chips row.
+ *  - `rail`:    full-width header + permanent 64px icon rail + chips row;
+ *  - `topbar`:  no sidebar at all — one horizontal navigation strip on top
+ *               (library roots + smart views), grid full-bleed underneath;
+ *  - `panels`:  inset frame — the sidebar and the content are two floating
+ *               cards with a gutter around them (nothing touches the window);
+ *  - `zen`:     no chrome at all: grid edge to edge, navigation and the title
+ *               float over it in two glass pills;
+ *  - `m3`:      Material 3 all the way down — 80dp navigation rail with the
+ *               pill indicator, small top app bar, M3 search bar, FAB;
+ *  - `editorial`: type-led "modern" shell — hero title, chip navigation,
+ *               32px gutters, no bars.
  * The main screen ONLY: the viewer, player and collage are unaffected.
  */
 export const MAIN_LAYOUT_KEY = "appearance.main_layout";
-export type MainLayout = "classic" | "rail";
+export type MainLayout =
+  | "classic"
+  | "rail"
+  | "topbar"
+  | "panels"
+  | "zen"
+  | "m3"
+  | "editorial";
+
+const MAIN_LAYOUTS: MainLayout[] = [
+  "classic",
+  "rail",
+  "topbar",
+  "panels",
+  "zen",
+  "m3",
+  "editorial",
+];
+
+/** Unknown / stale stored values fall back to the default layout. */
+export function readMainLayout(raw: string | null | undefined): MainLayout {
+  return MAIN_LAYOUTS.includes(raw as MainLayout) ? (raw as MainLayout) : DEFAULT_MAIN_LAYOUT;
+}
 export const DEFAULT_MAIN_LAYOUT: MainLayout = "classic";
 
 /**
@@ -191,6 +238,8 @@ interface AppSettingsState {
   hoverCaptions: boolean;
   /** card lift + inner scale on hover (F14), default ON */
   cardHover: boolean;
+  /** slowly rotating gradient edge around a hovered tile, default ON */
+  cardGlow: boolean;
   /** text selection outside inputs (F13), default OFF (native-app feel) */
   textSelection: boolean;
   /** in-viewport profiler overlay (dev-only, hidden without the easter egg) */
@@ -221,8 +270,10 @@ interface AppSettingsState {
   collageFit: CollageFit;
   /** stream video DIRECTLY via the asset protocol (off = loopback media server) */
   directPlayback: boolean;
-  /** main-screen layout: classic sidebar vs permanent icon rail */
+  /** main-screen layout: classic sidebar vs permanent icon rail vs top nav */
   mainLayout: MainLayout;
+  /** named theme (src/lib/theme.ts): neutral ladder + polarity, accent stays dynamic */
+  theme: ThemeId;
   /** keep the process alive in the tray after the window closes (default OFF) */
   backgroundMode: boolean;
   /** micro-animations across the UI (default ON) */
@@ -236,6 +287,7 @@ interface AppSettingsState {
   setVideoScrubRate: (rate: number) => Promise<void>;
   setHoverCaptions: (on: boolean) => Promise<void>;
   setCardHover: (on: boolean) => Promise<void>;
+  setCardGlow: (on: boolean) => Promise<void>;
   setTextSelection: (on: boolean) => Promise<void>;
   setProfiler: (on: boolean) => Promise<void>;
   setProfilerCorner: (corner: ProfilerCorner) => Promise<void>;
@@ -252,18 +304,21 @@ interface AppSettingsState {
   setCollageFit: (fit: CollageFit) => Promise<void>;
   setDirectPlayback: (on: boolean) => Promise<void>;
   setMainLayout: (layout: MainLayout) => Promise<void>;
+  setTheme: (theme: ThemeId) => Promise<void>;
   setBackgroundMode: (on: boolean) => Promise<void>;
   setUiMotion: (on: boolean) => Promise<void>;
   setUiRadius: (preset: UiRadius) => Promise<void>;
   setNavHidden: (id: NavToggleId, hidden: boolean) => Promise<void>;
 }
 
-export const useAppSettings = create<AppSettingsState>((set) => ({
+export const useAppSettings = create<AppSettingsState>((set, get) => ({
   videoScrubRate: DEFAULT_SCRUB_RATE,
   hoverCaptions: true,
   // default ON (user request): the lift + inner zoom are part of the grid's
   // hover language; only an explicit OFF in the DB turns them off
   cardHover: true,
+  // default ON (user request): the rotating edge is part of the hover language
+  cardGlow: true,
   textSelection: false,
   profiler: false,
   profilerCorner: DEFAULT_PROFILER_CORNER,
@@ -280,6 +335,7 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
   collageFit: "contain",
   directPlayback: false,
   mainLayout: DEFAULT_MAIN_LAYOUT,
+  theme: DEFAULT_THEME,
   // default OFF: the window close quits the app (see BACKGROUND_MODE_KEY)
   backgroundMode: false,
   uiMotion: true,
@@ -291,7 +347,7 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
     try {
       const db = await getDb();
       const rows = await db.select<{ key: string; value: string }[]>(
-        "SELECT key, value FROM settings WHERE key IN ('video_scrub_rate', 'hover_captions', 'video_autoplay', 'viewer_swipe', 'viewer_pill_align', 'perf_show_fps', 'show_excluded', 'thumb_workers', 'accent', 'grid_density', 'video_saturation', 'video_sharpness', 'collage_fit', 'direct_playback', 'appearance.main_layout', 'card_hover', 'ui_text_selection', 'dev_profiler', 'dev_profiler_corner', 'app.background_mode', 'ui_motion', 'ui_radius', 'ui_nav_hidden')",
+        "SELECT key, value FROM settings WHERE key IN ('video_scrub_rate', 'hover_captions', 'video_autoplay', 'viewer_swipe', 'viewer_pill_align', 'perf_show_fps', 'show_excluded', 'thumb_workers', 'accent', 'grid_density', 'video_saturation', 'video_sharpness', 'collage_fit', 'direct_playback', 'appearance.main_layout', 'appearance.theme', 'card_hover', 'card_glow2', 'ui_text_selection', 'dev_profiler', 'dev_profiler_corner', 'app.background_mode', 'ui_motion', 'ui_radius', 'ui_nav_hidden')",
       );
       const byKey = new Map(rows.map((r) => [r.key, r.value]));
       const raw = Number(byKey.get(SCRUB_RATE_KEY));
@@ -302,6 +358,8 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
         hoverCaptions: byKey.get(HOVER_CAPTIONS_KEY) !== "false",
         // ABSENT = first run: card animation ON by default
         cardHover: byKey.get(CARD_HOVER_KEY) !== "false",
+        // ABSENT = first run: the glow edge is ON by default
+        cardGlow: byKey.get(CARD_GLOW_KEY) !== "false",
         textSelection: byKey.get(TEXT_SELECTION_KEY) === "true",
         profiler: byKey.get(PROFILER_KEY) === "true",
         profilerCorner: readProfilerCorner(byKey.get(PROFILER_CORNER_KEY)),
@@ -318,8 +376,9 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
         collageFit: byKey.get(COLLAGE_FIT_KEY) === "cover" ? "cover" : "contain",
         // ABSENT = OFF: the media server is the default source
         directPlayback: byKey.get(DIRECT_PLAYBACK_KEY) === "true",
-        // ABSENT = classic: the rail is an opt-in layout
-        mainLayout: byKey.get(MAIN_LAYOUT_KEY) === "rail" ? "rail" : DEFAULT_MAIN_LAYOUT,
+        // ABSENT = classic: the rail/topbar are opt-in layouts
+        mainLayout: readMainLayout(byKey.get(MAIN_LAYOUT_KEY)),
+        theme: readTheme(byKey.get(THEME_KEY)),
         // ABSENT = OFF: closing the window must quit the app unless asked
         backgroundMode: byKey.get(BACKGROUND_MODE_KEY) === "true",
         uiMotion: byKey.get(UI_MOTION_KEY) !== "false",
@@ -327,8 +386,11 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
         hiddenNav: readHiddenNav(byKey.get(NAV_HIDDEN_KEY)),
         loaded: true,
       });
-      // the stored accent wins over the pre-paint cache
-      applyAccent(readAccent(byKey.get(ACCENT_SETTING_KEY)));
+      // the stored accent + theme win over the pre-paint cache (preview.ts took
+      // the cached pair before React mounted; this is the source of truth)
+      const storedAccent = readAccent(byKey.get(ACCENT_SETTING_KEY));
+      applyTheme(readTheme(byKey.get(THEME_KEY)), storedAccent);
+      applyAccent(storedAccent);
       // paint the radius + motion language before the first interaction
       applyUiRadius(readRadius(byKey.get(RADIUS_KEY)));
       applyUiMotion(byKey.get(UI_MOTION_KEY) !== "false");
@@ -374,6 +436,16 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
       await writeSetting(CARD_HOVER_KEY, String(on));
     } catch (e) {
       console.error("card hover save failed", e);
+      toast.error(i18n.t("errors.action_failed"));
+    }
+  },
+
+  setCardGlow: async (on) => {
+    set({ cardGlow: on }); // optimistic: the next hover shows the edge
+    try {
+      await writeSetting(CARD_GLOW_KEY, String(on));
+    } catch (e) {
+      console.error("card glow save failed", e);
       toast.error(i18n.t("errors.action_failed"));
     }
   },
@@ -541,6 +613,19 @@ export const useAppSettings = create<AppSettingsState>((set) => ({
       await writeSetting(MAIN_LAYOUT_KEY, mainLayout);
     } catch (e) {
       console.error("main layout save failed", e);
+      toast.error(i18n.t("errors.action_failed"));
+    }
+  },
+
+  setTheme: async (theme) => {
+    set({ theme }); // optimistic: a repaint, not a reload
+    // the accent is the M3 seed, so the new scheme is derived from the
+    // accent the user already has — one call paints every role
+    applyTheme(theme, get().accent);
+    try {
+      await writeSetting(THEME_KEY, theme);
+    } catch (e) {
+      console.error("theme save failed", e);
       toast.error(i18n.t("errors.action_failed"));
     }
   },

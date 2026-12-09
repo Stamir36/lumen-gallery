@@ -283,12 +283,23 @@ fn drive_has_recycle_bin(_path: &std::path::Path) -> bool {
     true
 }
 
+/// Per-path result of `trash_delete`. All-or-nothing used to hide half-done
+/// batches: the frontend dropped NO row when one file was refused, so files
+/// already in the bin kept a live row (a phantom: broken thumb, file gone).
+/// The reply now names exactly what left the disk.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashOutcome {
+    pub deleted: Vec<String>,
+    pub failed: Vec<String>,
+}
+
 /// Real trash deletion (P6): hand every file to the OS recycle bin via the
 /// `trash` crate, then drop its DB row through the single writer. Per-item
 /// failures are collected — rows without a successful file delete are KEPT,
 /// so the library never loses track of a file that still exists.
 #[tauri::command]
-pub async fn trash_delete(app: tauri::AppHandle, paths: Vec<String>) -> Result<usize, String> {
+pub async fn trash_delete(app: tauri::AppHandle, paths: Vec<String>) -> Result<TrashOutcome, String> {
     // Desktop: hand each file to the OS recycle bin. Mobile has no recycle bin
     // (and its scoped storage has no such API), so the command refuses instead
     // of unlinking — data loss is never a fallback.
@@ -301,7 +312,7 @@ pub async fn trash_delete(app: tauri::AppHandle, paths: Vec<String>) -> Result<u
     #[cfg(desktop)]
     {
     let _ = &app;
-    let mut deleted = 0usize;
+    let mut deleted: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for p in &paths {
         if !drive_has_recycle_bin(std::path::Path::new(p)) {
@@ -313,41 +324,23 @@ pub async fn trash_delete(app: tauri::AppHandle, paths: Vec<String>) -> Result<u
             continue;
         }
         match trash::delete(std::path::Path::new(p)) {
-            Ok(()) => deleted += 1,
+            Ok(()) => deleted.push(p.clone()),
             Err(e) => failed.push(format!("{p}: {e}")),
         }
     }
     if !failed.is_empty() {
-        log::warn!("trash_delete: {} file(s) failed", failed.len());
+        log::warn!(
+            "trash_delete: {} of {} file(s) failed",
+            failed.len(),
+            paths.len()
+        );
         for f in failed.iter().take(5) {
             log::warn!("trash_delete: {f}");
         }
-        // Partial success is still an error for the caller: the rows that DID
-        // reach the bin were dropped by the frontend only after this Err, so a
-        // mixed batch reports the refusal and keeps the DB honest.
-        if deleted > 0 {
-            return Err(format!(
-                "{} of {} file(s) moved to the recycle bin, {} refused (removable drive — permanent delete is not allowed)",
-                deleted,
-                paths.len(),
-                failed.len()
-            ));
-        }
-        return Err(format!(
-            "{} of {} file(s) could not be moved to the recycle bin{}",
-            failed.len(),
-            paths.len(),
-            if failed
-                .iter()
-                .any(|f| f.contains("removable drive"))
-            {
-                " — the drive has no recycle bin"
-            } else {
-                ""
-            }
-        ));
     }
-    Ok(deleted)
+    // PER-PATH answer (no Err on a partial batch): the caller drops the rows of
+    // the files that really reached the bin and keeps the rest in the library.
+    Ok(TrashOutcome { deleted, failed })
     }
 }
 
@@ -852,6 +845,7 @@ fn media_from_row(r: &sqlx::sqlite::SqliteRow) -> MediaRow {
         ext: r.get("ext"),
         size: r.get("size"),
         mtime: r.get("mtime"),
+        created: r.try_get("created").unwrap_or(0),
         width: r.try_get("width").unwrap_or(None),
         height: r.try_get("height").unwrap_or(None),
         duration_ms: r.try_get("duration_ms").unwrap_or(None),
@@ -872,6 +866,72 @@ fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// v9 one-time backfill of the SQL search column.
+///
+/// `path_lc` is the UNICODE-lowercased path (SQLite's `lower()` is ASCII-only,
+/// so it cannot be filled in SQL without breaking Cyrillic search). Rows that
+/// predate the migration are filled once at boot, before `backend-ready`, so
+/// the first search already sees the whole library.
+pub async fn backfill_path_lc(pool: &sqlx::SqlitePool) -> Result<u64, sqlx::Error> {
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, path FROM media WHERE path_lc IS NULL")
+            .fetch_all(pool)
+            .await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let total = rows.len() as u64;
+    for chunk in rows.chunks(400) {
+        let mut tx = pool.begin().await?;
+        for (id, path) in chunk {
+            sqlx::query("UPDATE media SET path_lc = ?1 WHERE id = ?2")
+                .bind(path.to_lowercase())
+                .bind(*id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(total)
+}
+
+/// v11 one-time backfill of `created` (file birth time).
+///
+/// A library indexed before the migration has 0 everywhere, and the "appeared
+/// on disk" sort would silently fall back to mtime for all of it. This walks
+/// the rows that still need it, stats each file and stores its birth time.
+/// Runs in the BACKGROUND (a few thousand stats must not delay backend-ready);
+/// an unreachable/offline path falls back to its stored mtime, so a missing
+/// drive cannot make the backfill retry forever.
+pub async fn backfill_created(pool: &sqlx::SqlitePool) -> Result<u64, sqlx::Error> {
+    let rows: Vec<(i64, String, i64)> =
+        sqlx::query_as("SELECT id, path, mtime FROM media WHERE created = 0")
+            .fetch_all(pool)
+            .await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let total = rows.len() as u64;
+    for chunk in rows.chunks(400) {
+        let mut tx = pool.begin().await?;
+        for (id, path, mtime) in chunk {
+            let created = std::fs::metadata(path)
+                .ok()
+                .and_then(|m| m.created().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(*mtime);
+            sqlx::query("UPDATE media SET created = ?1 WHERE id = ?2 AND created = 0")
+                .bind(created)
+                .bind(*id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(total)
 }
 
 /// Raw CLI args for the external-open pipeline (STEP 3). Tauri core has no
@@ -944,6 +1004,7 @@ pub async fn open_file(app: AppHandle, path: String) -> Result<OpenFileResult, S
                 ext,
                 size: meta.len() as i64,
                 mtime,
+                created: mtime,
                 width: None,
                 height: None,
                 duration_ms: None,
@@ -1031,22 +1092,58 @@ pub async fn list_media(
     if !include_excluded.unwrap_or(false) {
         sql.push_str(" AND excluded = 0");
     }
-    if root_id.is_some() {
+    // SEARCH + FOLDER SCOPING IN SQL (review B3): this query used to read the
+    // whole table and filter `dir`/`q` in Rust, so every keystroke shipped all
+    // rows over IPC. `path_lc` is the Unicode-lowercased path — SQLite's
+    // `lower()` is ASCII-only and would break Cyrillic/CJK search — written by
+    // the scan and backfilled once at boot by `backfill_path_lc`.
+    enum Bind {
+        Id(i64),
+        Text(String),
+    }
+    let mut binds: Vec<Bind> = Vec::new();
+
+    // folder scoping narrows to the SUBTREE here; `direct_child` below keeps
+    // the exact semantics (the folder itself, both separators) in Rust.
+    let dir_prefix = dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| {
+            let sep = if d.contains('\\') { '\\' } else { '/' };
+            if d.ends_with(sep) {
+                d.to_string()
+            } else {
+                format!("{d}{sep}")
+            }
+        });
+    if let Some(prefix) = dir_prefix {
+        sql.push_str(" AND path LIKE ? ESCAPE '\\'");
+        binds.push(Bind::Text(format!("{}%", like_escape(&prefix))));
+    }
+    if let Some(id) = root_id {
         sql.push_str(" AND root_id = ?");
+        binds.push(Bind::Id(id));
+    }
+    let needle = q.unwrap_or_default().trim().to_lowercase();
+    if !needle.is_empty() {
+        sql.push_str(" AND path_lc LIKE ? ESCAPE '\\'");
+        binds.push(Bind::Text(format!("%{}%", like_escape(&needle))));
     }
 
     let mut query = sqlx::query(&sql);
-    if let Some(id) = root_id {
-        query = query.bind(id);
+    for b in binds {
+        query = match b {
+            Bind::Id(v) => query.bind(v),
+            Bind::Text(s) => query.bind(s),
+        };
     }
     let rows = query.fetch_all(&pool).await.map_err(|e| e.to_string())?;
 
-    let needle = q.unwrap_or_default().trim().to_lowercase();
     let mut items: Vec<MediaRow> = rows
         .iter()
         .map(media_from_row)
         .filter(|m| dir.as_deref().map(|d| direct_child(&m.path, d)).unwrap_or(true))
-        .filter(|m| needle.is_empty() || m.path.to_lowercase().contains(&needle))
         .collect();
 
     let key = sort.as_deref().unwrap_or("date");
@@ -1057,6 +1154,13 @@ pub async fn list_media(
             "size" => a.size.cmp(&b.size),
             "duration" => a.duration_ms.unwrap_or(0).cmp(&b.duration_ms.unwrap_or(0)),
             "added" => a.added_at.cmp(&b.added_at),
+            // rows from before the v11 migration have no birth time: mtime is
+            // the closest honest date for them
+            "created" => {
+                let ac = if a.created > 0 { a.created } else { a.mtime };
+                let bc = if b.created > 0 { b.created } else { b.mtime };
+                ac.cmp(&bc)
+            }
             _ => a.mtime.cmp(&b.mtime),
         };
         if descending {
@@ -1072,6 +1176,68 @@ pub async fn list_media(
         .collect())
 }
 
+/// Renames a media file ON DISK and points its row at the new path.
+///
+/// The name is a bare filename (no separators): the directory always comes
+/// from the stored row, so a rename can never move a file out of its folder.
+/// Refuses to overwrite: Windows `rename` would silently replace the target,
+/// and losing a photo to a typo is not a recoverable mistake.
+#[tauri::command]
+pub async fn rename_media(app: AppHandle, id: i64, name: String) -> Result<String, String> {
+    let pool = pool_for(&app).await?;
+    let old_path: String = sqlx::query_scalar("SELECT path FROM media WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "file not found".to_string())?;
+
+    let new_name = name.trim();
+    if new_name.is_empty() {
+        return Err("empty name".to_string());
+    }
+    if new_name == "."
+        || new_name == ".."
+        || new_name.contains('/')
+        || new_name.contains('\\')
+        || new_name.contains('\0')
+    {
+        return Err("name must not contain path separators".to_string());
+    }
+
+    let sep = if old_path.contains('\\') { '\\' } else { '/' };
+    let dir = old_path
+        .rsplit_once(sep)
+        .map(|(d, _)| d.to_string())
+        .ok_or_else(|| "file has no parent folder".to_string())?;
+    let new_path = format!("{dir}{sep}{new_name}");
+    if new_path == old_path {
+        return Ok(old_path);
+    }
+    if std::path::Path::new(&new_path).exists() {
+        return Err("a file with that name already exists".to_string());
+    }
+
+    std::fs::rename(&old_path, &new_path).map_err(|e| format!("rename failed: {e}"))?;
+
+    let ext = std::path::Path::new(new_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    let affected = writer_for(&app)
+        .await?
+        .exec(
+            "UPDATE media SET path = ?1, path_lc = ?2, ext = ?3 WHERE id = ?4".to_string(),
+            vec![new_path.clone(), new_path.to_lowercase(), ext, id.to_string()],
+        )
+        .await?;
+    if affected == 0 {
+        return Err("row not found".to_string());
+    }
+    Ok(new_path)
+}
+
 /// One folder card in the root/folder navigation (STEP 3B).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1084,6 +1250,9 @@ pub struct FolderRow {
     pub cover_id: Option<i64>,
     pub cover_thumb: Option<String>,
     pub cover_color: Option<String>,
+    /// true when at least one file sits deeper than this folder: the tree
+    /// hides the chevron on leaves instead of opening an empty level
+    pub has_children: bool,
 }
 
 /// Direct subfolders of `dir` (or of the root itself when `dir` is None),
@@ -1126,6 +1295,8 @@ pub async fn list_folders(
         fallback_id: i64,
         fallback_thumb: Option<String>,
         fallback_color: Option<String>,
+        /// a file deeper than this folder exists (a real subfolder)
+        has_children: bool,
     }
     let mut map: HashMap<String, Acc> = HashMap::new();
 
@@ -1153,8 +1324,17 @@ pub async fn list_folders(
             fallback_id: id,
             fallback_thumb: None,
             fallback_color: None,
+            has_children: false,
         });
         acc.count += 1;
+        // path = <base>\<folder>\<rest>: a separator left in `rest` means this
+        // folder contains at least one subfolder (files directly inside do not)
+        let prefix = format!("{folder}{}", separator_of(&base));
+        if let Some(rest) = path.strip_prefix(&prefix) {
+            if rest.contains(['\\', '/']) {
+                acc.has_children = true;
+            }
+        }
         if broken {
             continue; // never a cover from a file known to be undecodable
         }
@@ -1194,11 +1374,133 @@ pub async fn list_folders(
                 cover_id,
                 cover_thumb,
                 cover_color,
+                has_children: a.has_children,
             }
         })
         .collect();
     folders.sort_by_key(|f| f.name.to_lowercase());
     Ok(folders)
+}
+
+/// One pinned folder in the Favourites view.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteFolderRow {
+    pub id: i64,
+    pub root_id: i64,
+    pub root_path: String,
+    pub root_label: String,
+    pub path: String,
+    pub name: String,
+    /// media rows in the subtree (same recursive count the folder cards show)
+    pub count: i64,
+    pub cover_id: Option<i64>,
+    pub cover_thumb: Option<String>,
+    pub cover_color: Option<String>,
+}
+
+/// Pin / unpin a folder. `INSERT OR IGNORE` makes a double click idempotent;
+/// the row is keyed by the same (root, path) identity exclusions use.
+#[tauri::command]
+pub async fn set_folder_favorite(
+    app: AppHandle,
+    root_id: i64,
+    path: String,
+    favorite: bool,
+) -> Result<(), String> {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return Err("empty folder path".into());
+    }
+    let sql = if favorite {
+        "INSERT OR IGNORE INTO favorite_folders (root_id, path) VALUES (?1, ?2)"
+    } else {
+        "DELETE FROM favorite_folders WHERE root_id = ?1 AND path = ?2"
+    };
+    writer_for(&app)
+        .await?
+        .exec(sql.to_string(), vec![root_id.to_string(), path])
+        .await?;
+    Ok(())
+}
+
+/// Favourite folders with their recursive counts and a cover candidate, newest
+/// pin first. Favourites are few, so one small subtree query per folder is
+/// cheaper than a UNION over every path prefix.
+#[tauri::command]
+pub async fn list_favorite_folders(app: AppHandle) -> Result<Vec<FavoriteFolderRow>, String> {
+    let pool = pool_for(&app).await?;
+    let pins = sqlx::query(
+        "SELECT f.id, f.root_id, f.path, r.path AS root_path, r.label AS root_label
+           FROM favorite_folders f
+           JOIN roots r ON r.id = f.root_id
+          ORDER BY f.added_at DESC, f.id DESC",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut out: Vec<FavoriteFolderRow> = Vec::with_capacity(pins.len());
+    for p in &pins {
+        let path: String = p.get("path");
+        let root_id: i64 = p.get("root_id");
+        let sep = separator_of(&path);
+        let prefix = if path.ends_with(sep) {
+            path.clone()
+        } else {
+            format!("{path}{sep}")
+        };
+        let pattern = format!("{}%", like_escape(&prefix));
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media
+              WHERE root_id = ?1 AND trashed = 0 AND excluded = 0
+                AND path LIKE ?2 ESCAPE '\\'",
+        )
+        .bind(root_id)
+        .bind(&pattern)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+        let cover = sqlx::query(
+            "SELECT id, thumb_path, dominant_color FROM media
+              WHERE root_id = ?1 AND trashed = 0 AND excluded = 0 AND thumb_error = 0
+                AND path LIKE ?2 ESCAPE '\\'
+              ORDER BY (thumb_path IS NOT NULL) DESC, mtime DESC
+              LIMIT 1",
+        )
+        .bind(root_id)
+        .bind(&pattern)
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+        let (cover_id, cover_thumb, cover_color) = match cover {
+            Some(r) => (
+                Some(r.get("id")),
+                r.try_get("thumb_path").ok().flatten(),
+                r.try_get("dominant_color").ok().flatten(),
+            ),
+            None => (None, None, None),
+        };
+        let name = path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(path.as_str())
+            .to_string();
+        out.push(FavoriteFolderRow {
+            id: p.get("id"),
+            root_id,
+            root_path: p.get("root_path"),
+            root_label: p.get("root_label"),
+            path,
+            name,
+            count,
+            cover_id,
+            cover_thumb,
+            cover_color,
+        });
+    }
+    Ok(out)
 }
 
 /// Library counters for the status line.

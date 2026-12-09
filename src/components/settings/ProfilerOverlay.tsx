@@ -299,7 +299,7 @@ export function ProfilerOverlay() {
       aria-label="profiler"
       className={cn(
         "pointer-events-none fixed z-[999] w-[248px] select-none overflow-hidden rounded-[14px]",
-        "border border-white/[.10] bg-black/80 font-mono text-[10px] leading-[1.65] text-white/85",
+        "media-ink border border-white/[.10] bg-black/80 font-mono text-[10px] leading-[1.65] text-white/85",
         "shadow-[0_10px_32px_rgba(0,0,0,.55)] backdrop-blur-[8px]",
         CORNER_CLASS[corner],
       )}

@@ -1,8 +1,8 @@
 /**
  * Metadata formatting + date group keys.
- * Counters, durations and resolutions are metadata → Space Grotesk with
- * tabular figures at the call site (`.font-mono`, v2.4); these helpers only
- * produce the strings.
+ * Counters, durations and resolutions are metadata → Inter with tabular
+ * figures at the call site (`.font-mono`, v3); these helpers only produce the
+ * strings.
  */
 
 const DAY = 86_400_000;

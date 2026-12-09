@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Columns3, LayoutGrid, List, SquareStack } from "lucide-react";
+import { Columns3, Grid2x2, LayoutGrid, List } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLibraryUi, type ViewMode } from "@/state/library-ui";
 
@@ -16,7 +16,9 @@ export function ViewModeSwitch() {
   const options: { value: ViewMode; key: string; icon: React.ReactNode }[] = [
     { value: "justified", key: "topbar.view_justified", icon: <LayoutGrid size={17} /> },
     { value: "masonry", key: "topbar.view_masonry", icon: <Columns3 size={17} /> },
-    { value: "square", key: "topbar.view_square", icon: <SquareStack size={17} /> },
+    // Grid2x2, NOT SquareStack: the stacked-squares glyph reads as a COPY
+    // button and users reported it as a dead control (user note)
+    { value: "square", key: "topbar.view_square", icon: <Grid2x2 size={17} /> },
     { value: "list", key: "topbar.view_list", icon: <List size={17} /> },
   ];
 

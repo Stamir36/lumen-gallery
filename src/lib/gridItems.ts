@@ -58,7 +58,7 @@ export interface BuiltGrid {
 
 /** Date headers only make sense while the list is date-ordered. */
 export function isGroupedSort(sort: SortKey): boolean {
-  return sort === "date" || sort === "added";
+  return sort === "date" || sort === "added" || sort === "created";
 }
 
 export function buildGrid(
@@ -73,6 +73,17 @@ export function buildGrid(
   const groups: GridGroup[] = [];
   const groupOf: number[] = [];
   const grouped = isGroupedSort(sort);
+  // Date headers must follow the ACTIVE date: "appeared on disk" groups by the
+  // birth time, "added to library" by addedAt — grouping everything by mtime
+  // printed one day's header over rows sorted by another date.
+  const dateOf = (m: MediaRow) =>
+    sort === "created"
+      ? m.created > 0
+        ? m.created
+        : m.mtime
+      : sort === "added"
+        ? m.addedAt
+        : m.mtime;
 
   let start = 0;
   while (start < rows.length) {
@@ -80,10 +91,10 @@ export function buildGrid(
     const first = rows[start];
     let group: GridGroup = { key: "all", label: "", count: rows.length };
     if (grouped) {
-      const key = dayKey(first.mtime);
+      const key = dayKey(dateOf(first));
       end = start;
-      while (end < rows.length && dayKey(rows[end].mtime) === key) end += 1;
-      group = { key, label: formatDayLabel(first.mtime, lang), count: end - start };
+      while (end < rows.length && dayKey(dateOf(rows[end])) === key) end += 1;
+      group = { key, label: formatDayLabel(dateOf(first), lang), count: end - start };
     }
     const slice = rows.slice(start, end);
     const gi = groups.length;

@@ -156,12 +156,6 @@ export default function ToolsPage() {
               </motion.button>
             ))}
 
-            {/* placeholder in the empty-state recipe: dashed hairline + mono label */}
-            <div className="flex min-h-[168px] items-center justify-center rounded-card border border-dashed border-hairline">
-              <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-ttertiary">
-                {t("tools.soon")}
-              </span>
-            </div>
           </div>
 
           <p className="mt-12 border-t border-hairline pt-4 font-mono text-[10px] uppercase tracking-[0.12em] text-ttertiary">

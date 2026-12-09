@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { Heart, LayoutGrid, RotateCcw, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -17,6 +18,7 @@ import { enqueueRows, seedThumbs, setViewportIds } from "@/lib/thumbs";
 import { armOpenWarm } from "@/lib/preload";
 import { useViewer } from "@/state/viewer";
 import { useLibraryUi } from "@/state/library-ui";
+import { useRandomCollage } from "@/state/collage";
 import { MediaCard } from "./MediaCard";
 import { Masonry } from "./Masonry";
 import { ThumbTile } from "./ThumbTile";
@@ -95,6 +97,42 @@ export function MediaGrid({
   /** presets exist for 2–6 tiles (FIX 4); outside that range the action is off */
   const collageReady = selected.length >= 2 && selected.length <= 6;
 
+  // ---------- random collage (toolbar button) ----------
+  // The bar button only bumps a token; the pick has to happen here, where the
+  // active view's rows live. `rowsRef` keeps the effect off the rows identity:
+  // a favourite toggle refetches them and must not re-roll an open collage.
+  const randomToken = useRandomCollage((s) => s.token);
+  const [randomRows, setRandomRows] = useState<MediaRow[] | null>(null);
+  // the token is a REQUEST counter, not state to restore: a remount (route
+  // change, browse-mode switch) must not replay the last click and pop the
+  // collage back open
+  const lastRandomToken = useRef(randomToken);
+  // `rowsRef` (declared below for the viewer callbacks) always holds the
+  // current query rows — the effect reads it instead of closing over `rows`.
+  const pickRandom = useCallback((pool: MediaRow[], count = 4) => {
+    // images first — a collage of four videos starts four decoders at once
+    const images = pool.filter((r) => r.kind === "image");
+    const source = images.length >= count ? images : pool;
+    if (source.length < 2) return null;
+    const copy = [...source];
+    // Fisher–Yates: an unbiased shuffle (`sort(() => Math.random() - .5)` is not)
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy.slice(0, Math.min(count, copy.length));
+  }, []);
+  useEffect(() => {
+    if (randomToken === lastRandomToken.current) return;
+    lastRandomToken.current = randomToken;
+    const picked = pickRandom(rowsRef.current);
+    if (!picked) {
+      toast.error(t("collage.random_need"));
+      return;
+    }
+    setRandomRows(picked);
+  }, [randomToken, pickRandom, t]);
+
   useEffect(() => {
     if (collageOpen && collageRows.length < 2) setCollageOpen(false);
   }, [collageOpen, collageRows.length]);
@@ -146,21 +184,6 @@ export function MediaGrid({
       : null;
 
   // ---------- keyboard navigation (arrows + Enter, STEP 6 a11y) ----------
-  const focusOrder = useMemo(
-    () =>
-      built.items.flatMap((item, itemIndex) =>
-        item.kind === "cells"
-          ? item.cells.map((cell, cellIndex) => ({
-              item: itemIndex,
-              cell: cellIndex,
-              id: cell.media.id,
-            }))
-          : item.kind === "listrow"
-            ? [{ item: itemIndex, cell: 0, id: item.media.id }]
-            : [],
-      ),
-    [built],
-  );
   // WARM SEED (S1.1): rows that already carry a cached thumbnail render from
   // the DB value — no request, no placeholder flash
   useEffect(() => {
@@ -214,9 +237,12 @@ export function MediaGrid({
     [built],
   );
 
-  const [focusPos, setFocusPos] = useState<number | null>(null);
+  /** focused media ID (not a flat index: the order is rebuilt per keypress) */
+  const [focusId, setFocusId] = useState<number | null>(null);
 
-  useEffect(() => setFocusPos(null), [built]);
+  // Reset on a NAVIGATION only. `built` changes whenever a thumbnail lands or a
+  // heart flips, and clearing the cursor there killed the ring mid-walk.
+  useEffect(() => setFocusId(null), [routeKey, view, query, sort]);
 
   // per-mode scroll restoration (FIX 3): saving is rAF-cheap, restoring runs
   // once per browse-mode mount
@@ -243,75 +269,164 @@ export function MediaGrid({
     virtuoso.current?.scrollToIndex({ index: 0, offset: savedOffset, behavior: "auto" });
   }, [savedOffset]);
 
-  const focusId =
-    focusPos !== null && focusOrder[focusPos] ? focusOrder[focusPos].id : null;
+  // The flat focus order is built ON DEMAND inside the handler. It used to be a
+  // useMemo over the whole library, so every row change (each debounced search
+  // commit, every thumb patch, a sort) allocated one object per media item —
+  // 9.4k objects per keystroke on a real library.
+  //
+  // Returns TRUE when the key was consumed, so both the grid host and the
+  // window-level listener can share one implementation.
+  const nav = useCallback(
+    (key: string): boolean => {
+      const keys = [
+        "ArrowRight",
+        "ArrowLeft",
+        "ArrowDown",
+        "ArrowUp",
+        "Home",
+        "End",
+        "Enter",
+        " ",
+        "Escape",
+      ];
+      if (!keys.includes(key)) return false;
 
-  const onKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (focusOrder.length === 0) return;
-      const keys = ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End", "Enter", " "];
-      if (!keys.includes(e.key)) return;
-      e.preventDefault();
-
-      // Space marks, Enter opens: the viewer is the primary action on a card
-      if (e.key === " ") {
-        if (focusPos !== null && focusOrder[focusPos]) {
-          toggleSelected(focusOrder[focusPos].id);
+      const order: { item: number; cell: number; id: number }[] = [];
+      built.items.forEach((item, itemIndex) => {
+        if (item.kind === "cells") {
+          item.cells.forEach((cell, cellIndex) =>
+            order.push({ item: itemIndex, cell: cellIndex, id: cell.media.id }),
+          );
+        } else if (item.kind === "listrow") {
+          order.push({ item: itemIndex, cell: 0, id: item.media.id });
         }
-        return;
+      });
+      if (order.length === 0) return false;
+
+      if (key === "Escape") {
+        if (focusId === null) return false;
+        setFocusId(null);
+        return true;
+      }
+
+      const pos = focusId === null ? -1 : order.findIndex((o) => o.id === focusId);
+
+      // Space marks, Enter opens: the viewer is the primary action on a card.
+      // With no cursor yet, Space falls through (page scroll stays native).
+      if (key === " ") {
+        if (pos < 0) return false;
+        toggleSelected(order[pos].id);
+        return true;
       }
 
       // STEP 3: Enter opens the viewer at the focused card's place in the
       // current view order — the same queue the arrows and the filmstrip walk
-      if (e.key === "Enter") {
-        const hit = focusPos === null ? focusOrder[0] : focusOrder[focusPos];
+      if (key === "Enter") {
+        const hit = pos >= 0 ? order[pos] : order[0];
         const at = rows.findIndex((r) => r.id === hit.id);
         openViewer(rows, at < 0 ? 0 : at);
-        return;
+        return true;
       }
 
       const move = (next: number) => {
-        const clamped = Math.max(0, Math.min(focusOrder.length - 1, next));
-        setFocusPos(clamped);
-        virtuoso.current?.scrollIntoView({ index: focusOrder[clamped].item, behavior: "auto" });
+        const clamped = Math.max(0, Math.min(order.length - 1, next));
+        // keep the DOM focus on the grid host: a card button left focused by a
+        // click would swallow the next Enter (opening the OLD card while the
+        // ring is already somewhere else)
+        hostRef.current?.focus({ preventScroll: true });
+        setFocusId(order[clamped].id);
+        virtuoso.current?.scrollIntoView({ index: order[clamped].item, behavior: "auto" });
       };
 
-      if (e.key === "Home") return move(0);
-      if (e.key === "End") return move(focusOrder.length - 1);
-      if (focusPos === null) return move(0);
+      if (key === "Home") {
+        move(0);
+        return true;
+      }
+      if (key === "End") {
+        move(order.length - 1);
+        return true;
+      }
+      if (pos < 0) {
+        move(0);
+        return true;
+      }
 
-      const cur = focusOrder[focusPos];
-      if (e.key === "ArrowRight") return move(focusPos + 1);
-      if (e.key === "ArrowLeft") return move(focusPos - 1);
+      const cur = order[pos];
+      if (key === "ArrowRight") {
+        move(pos + 1);
+        return true;
+      }
+      if (key === "ArrowLeft") {
+        move(pos - 1);
+        return true;
+      }
 
-      const down = e.key === "ArrowDown";
-      for (let i = focusPos + (down ? 1 : -1); i >= 0 && i < focusOrder.length; ) {
-        const cand = focusOrder[i];
+      const down = key === "ArrowDown";
+      for (let i = pos + (down ? 1 : -1); i >= 0 && i < order.length; ) {
+        const cand = order[i];
         const jump = down ? cand.item > cur.item : cand.item < cur.item;
         if (jump) {
           // pick the cell in that row closest to the current column
           let best = i;
           let bestDelta = Math.abs(cand.cell - cur.cell);
           let k = i + (down ? 1 : -1);
-          while (
-            k >= 0 &&
-            k < focusOrder.length &&
-            focusOrder[k].item === cand.item
-          ) {
-            const delta = Math.abs(focusOrder[k].cell - cur.cell);
+          while (k >= 0 && k < order.length && order[k].item === cand.item) {
+            const delta = Math.abs(order[k].cell - cur.cell);
             if (delta < bestDelta) {
               best = k;
               bestDelta = delta;
             }
             k += down ? 1 : -1;
           }
-          return move(best);
+          return move(best), true;
         }
         i += down ? 1 : -1;
       }
+      return true;
     },
-    [focusOrder, focusPos, openViewer, rows, toggleSelected],
+    [built, focusId, openViewer, rows, toggleSelected],
   );
+
+  const onKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (nav(e.key)) e.preventDefault();
+    },
+    [nav],
+  );
+
+  /**
+   * Arrows work from ANYWHERE in the library, not only after the grid host has
+   * been clicked: the host's `tabIndex=0` meant the cursor existed in theory
+   * and never in practice (the user's first press moved nothing). Typing,
+   * menus and the modal viewer keep their keys. A prevented host key never
+   * reaches here twice: the host handler prevents the default first.
+   */
+  useEffect(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const el = e.target as HTMLElement | null;
+      if (el) {
+        const tag = el.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable) {
+          return;
+        }
+      }
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"]')) return;
+      // the folder tree owns its own arrow navigation when a row has focus
+      if (el?.closest?.("[data-folder-tree]")) return;
+      // Space/Enter belong to a focused control (a card, a toolbar button).
+      // Arrows stay global: no control in the library uses them.
+      if (e.key === " " || e.key === "Enter") {
+        const control = el?.closest?.(
+          'button, a[href], input, textarea, select, [role="button"], [role="tab"], [contenteditable="true"]',
+        );
+        if (control) return;
+      }
+      if (nav(e.key)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onWinKey);
+    return () => window.removeEventListener("keydown", onWinKey);
+  }, [nav]);
 
   // ---------- states ----------
   const isEmpty = rows.length === 0;
@@ -334,23 +449,38 @@ export function MediaGrid({
     );
   } else if (isEmpty) {
     const search = emptyKind === "search";
+    // a folder shelf (or pinned folders) can be the whole content: telling the
+    // user to add a library under a row of folders is simply wrong
+    const foldersOnly = !search && !!folderZone;
     body = (
       <EmptyState
         icon={search ? "search" : "empty"}
         title={t(`grid.empty_${emptyKind}`)}
         mono={
-          search
-            ? `“${query}” · 0 ${t("grid.results_suffix")}`
-            : t("grid.empty_hint")
+          foldersOnly
+            ? undefined
+            : search
+              ? `“${query}” · 0 ${t("grid.results_suffix")}`
+              : t("grid.empty_hint")
         }
         cta={
-          search
-            ? t("grid.clear_search")
-            : emptyKind === "media"
-              ? t("grid.add_library")
-              : undefined
+          foldersOnly
+            ? undefined
+            : search
+              ? t("grid.clear_search")
+              : emptyKind === "media"
+                ? t("grid.add_library")
+                : undefined
         }
-        onCta={search ? () => setQ("") : emptyKind === "media" ? onAddLibrary : undefined}
+        onCta={
+          foldersOnly
+            ? undefined
+            : search
+              ? () => setQ("")
+              : emptyKind === "media"
+                ? onAddLibrary
+                : undefined
+        }
       />
     );
   } else if (view === "masonry") {
@@ -510,8 +640,9 @@ export function MediaGrid({
                   label={t("trash.restore")}
                   icon={<RotateCcw size={16} />}
                   onClick={() => {
-                    void restoreTrash(selected);
-                    clearSelection();
+                    // keep the selection when nothing was restored — a failed
+                    // write used to clear it and look like a success
+                    void restoreTrash(selected).then((ok) => ok && clearSelection());
                   }}
                 />
                 <BarAction
@@ -527,8 +658,7 @@ export function MediaGrid({
                 icon={<Trash2 size={16} />}
                 danger
                 onClick={() => {
-                  void trashMedia(selected);
-                  clearSelection();
+                  void trashMedia(selected).then((ok) => ok && clearSelection());
                 }}
               />
             )}
@@ -544,6 +674,21 @@ export function MediaGrid({
       <AnimatePresence>
         {collageOpen && collageRows.length >= 2 && (
           <CollageOverlay rows={collageRows} onClose={() => setCollageOpen(false)} />
+        )}
+      </AnimatePresence>
+
+      {/* random collage: every shuffle replaces the WHOLE set (same 4-tile
+          layout, four new pictures), which is the "flip through" behaviour */}
+      <AnimatePresence>
+        {randomRows && randomRows.length >= 2 && (
+          <CollageOverlay
+            rows={randomRows}
+            onClose={() => setRandomRows(null)}
+            onShuffle={() => {
+              const next = pickRandom(rowsRef.current);
+              if (next) setRandomRows(next);
+            }}
+          />
         )}
       </AnimatePresence>
 
@@ -570,9 +715,11 @@ export function MediaGrid({
             <PillButton
               variant="danger"
               onClick={() => {
-                if (confirmTrash) void deleteForever(confirmTrash);
+                const doomed = confirmTrash;
                 setConfirmTrash(null);
-                clearSelection();
+                if (!doomed) return;
+                // only drop the selection when at least one file really left
+                void deleteForever(doomed).then((r) => r.deleted > 0 && clearSelection());
               }}
             >
               {t("trash.delete_forever")}

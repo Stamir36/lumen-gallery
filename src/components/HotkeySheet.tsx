@@ -29,6 +29,11 @@ interface KeyRow {
 
 const GROUPS: { id: string; titleKey: string; rows: KeyRow[] }[] = [
   {
+    id: "app",
+    titleKey: "hotkeys.group_app",
+    rows: [{ keys: ["Ctrl", "K"], labelKey: "hotkeys.palette" }],
+  },
+  {
     id: "grid",
     titleKey: "hotkeys.group_grid",
     rows: [
@@ -63,6 +68,7 @@ const GROUPS: { id: string; titleKey: string; rows: KeyRow[] }[] = [
       { keys: ["↑", "↓"], labelKey: "hotkeys.player_volume" },
       { keys: ["M"], labelKey: "hotkeys.player_mute" },
       { keys: [",", "."], labelKey: "hotkeys.player_frame" },
+      { keys: ["[", "]"], labelKey: "hotkeys.player_ab" },
       { keys: ["0–9"], labelKey: "hotkeys.player_percent" },
       { keys: ["H"], labelKey: "hotkeys.player_hide_ui" },
       { keys: ["Esc"], labelKey: "hotkeys.player_exit" },

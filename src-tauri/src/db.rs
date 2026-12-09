@@ -155,3 +155,42 @@ CREATE TABLE watch_progress (
 pub const MIGRATION_V5: &str = r#"
 ALTER TABLE media ADD COLUMN thumb_size INTEGER;
 "#;
+
+/// v9: SQL search column (review B3).
+///
+/// `list_media` used to read the whole table and filter `q` in Rust, which
+/// shipped every row to the frontend on each keystroke. The filter now runs in
+/// SQL, but SQLite's `lower()` is ASCII-only — it would have broken Cyrillic
+/// search (the primary UI language here). `path_lc` is the Unicode-lowercased
+/// path, written by the scan and backfilled once by `commands::backfill_path_lc`.
+pub const MIGRATION_V9: &str = r#"
+ALTER TABLE media ADD COLUMN path_lc TEXT;
+"#;
+
+/// v10: folder favourites.
+///
+/// Favourites used to be a boolean on `media` only, so a folder — the thing a
+/// user actually organises a disk by — could not be pinned at all. The table is
+/// keyed by (root, path), the same identity `excluded_folders` uses, and cascades
+/// with the root so removing a library cannot strand a favourite.
+pub const MIGRATION_V10: &str = r#"
+CREATE TABLE IF NOT EXISTS favorite_folders (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  root_id  INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+  path     TEXT    NOT NULL,
+  added_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  UNIQUE (root_id, path)
+);
+"#;
+
+/// v11: filesystem BIRTH time (`created`).
+///
+/// `mtime` is the shot/edit date and `added_at` is when LUMEN first indexed the
+/// file — neither answers "when did this file appear on this computer" (a
+/// copied photo keeps its old mtime). The scan stores the birth time next to
+/// them; rows that predate the migration keep 0 and the sorter falls back to
+/// `mtime`, so an old library still sorts sensibly until its next rescan.
+pub const MIGRATION_V11: &str = r#"
+ALTER TABLE media ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_media_created ON media(created DESC);
+"#;

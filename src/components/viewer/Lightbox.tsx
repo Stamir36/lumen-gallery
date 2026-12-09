@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Dices,
   FileWarning,
   Heart,
   Info,
@@ -46,6 +47,25 @@ interface Fit {
   h: number;
   /** fit multiplier: rendered = natural * fitScale * zoom */
   scale: number;
+}
+
+/**
+ * True when the event landed on the viewer's own chrome (top bar, side
+ * chevrons, info panel, any real control).
+ *
+ * The stage behaves like a pan surface once zoomed — it captured the pointer on
+ * EVERY press that bubbled out of it, and the capture retargets pointerup to the
+ * capturing element, so the back arrow, the random/shuffle buttons, the side
+ * chevrons and the info panel never got a click ("при зуме не работают все
+ * кнопки"). Chrome must therefore be skipped before the gesture starts.
+ */
+function isViewerChrome(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    !!target.closest(
+      "button, a, input, select, textarea, [role='slider'], [data-viewer-chrome]",
+    )
+  );
 }
 
 /**
@@ -309,6 +329,8 @@ export function Lightbox({ row }: { row: MediaRow }) {
     };
     const onWheel = (e: WheelEvent) => {
       if (failed || !loaded) return;
+      // over the top bar or the info panel the wheel is not a zoom gesture
+      if (isViewerChrome(e.target)) return;
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       cursor = {
@@ -334,6 +356,8 @@ export function Lightbox({ row }: { row: MediaRow }) {
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (failed) return;
+    // a press on the chrome is a click, never the start of a pan
+    if (isViewerChrome(e.target)) return;
     // read the LIVE zoom from the ref — the wheel path commits through rAF, so
     // a state read here could still see the pre-zoom value and route the
     // gesture into the swipe branch (pan dead until reset to fit)
@@ -418,6 +442,13 @@ export function Lightbox({ row }: { row: MediaRow }) {
         v.toggleFavorite(row);
       } else if (e.key === "i" || e.key === "I") {
         v.toggleInfo();
+      } else if (e.key === "r" || e.key === "R") {
+        // jump somewhere else in the queue, wherever it is
+        if (v.queue.length > 1) {
+          let next = v.index;
+          while (next === v.index) next = Math.floor(Math.random() * v.queue.length);
+          v.setIndex(next);
+        }
       } else if (e.key === "0") {
         commitZoom(1);
         setPan({ x: 0, y: 0 });
@@ -446,8 +477,8 @@ export function Lightbox({ row }: { row: MediaRow }) {
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        onDoubleClick={() => {
-          if (reduced) return;
+        onDoubleClick={(e) => {
+          if (reduced || isViewerChrome(e.target)) return;
           if (zoom > MIN_ZOOM + 0.01) {
             commitZoom(1);
             setPan({ x: 0, y: 0 });
@@ -711,12 +742,14 @@ export function Lightbox({ row }: { row: MediaRow }) {
             between the clusters drags the window (F1). */}
         <div
           data-tauri-drag-region="true"
+          data-viewer-chrome=""
           onMouseDown={(e) => {
-            // only the bar's own background drags; every control (and the
-            // name pill) is a child that becomes the event target itself
-            if (e.target === e.currentTarget && e.buttons === 1) {
-              void getCurrentWindow().startDragging();
-            }
+            // the WHOLE strip drags except real controls: the name pill is
+            // pointer-events-none, so hitting it used to do nothing at all
+            if (e.button !== 0) return;
+            const target = e.target as Element | null;
+            if (target?.closest("button, a, input, [role='slider']")) return;
+            void getCurrentWindow().startDragging();
           }}
           className="absolute inset-x-4 top-4 z-40 flex items-center gap-2"
         >
@@ -755,19 +788,40 @@ export function Lightbox({ row }: { row: MediaRow }) {
           </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              aria-label={t("viewer.shuffle")}
-              title={t(shuffled ? "viewer.shuffle_off" : "viewer.shuffle")}
-              aria-pressed={shuffled}
-              onClick={toggleShuffle}
-              className={cn(
-                "glass flex h-10 w-10 items-center justify-center rounded-pill transition-colors duration-[160ms]",
-                shuffled ? "text-accent" : "text-tsecondary hover:text-tprimary",
-              )}
-            >
-              <Shuffle size={17} />
-            </button>
+            {/* both controls need somewhere to go: with a single item they
+                were silent no-ops, so they are not offered */}
+            {queue.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label={t("viewer.random")}
+                  title={t("viewer.random")}
+                  onClick={() => {
+                    const v = useViewer.getState();
+                    if (v.queue.length < 2) return;
+                    let next = v.index;
+                    while (next === v.index) next = Math.floor(Math.random() * v.queue.length);
+                    v.setIndex(next);
+                  }}
+                  className="glass flex h-10 w-10 items-center justify-center rounded-pill text-tsecondary transition-colors duration-[160ms] hover:text-tprimary"
+                >
+                  <Dices size={17} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("viewer.shuffle")}
+                  title={t(shuffled ? "viewer.shuffle_off" : "viewer.shuffle")}
+                  aria-pressed={shuffled}
+                  onClick={toggleShuffle}
+                  className={cn(
+                    "glass flex h-10 w-10 items-center justify-center rounded-pill transition-colors duration-[160ms]",
+                    shuffled ? "text-accent" : "text-tsecondary hover:text-tprimary",
+                  )}
+                >
+                  <Shuffle size={17} />
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -782,6 +836,7 @@ export function Lightbox({ row }: { row: MediaRow }) {
               // LEFT side + glass material, same as the video player — one
               // muscle memory for "i" across both viewers (was: solid panel on
               // the right here, glass on the left there)
+              data-viewer-chrome=""
               className="glass absolute left-4 top-16 z-40 w-[320px] rounded-viewer p-4 shadow-[0_16px_48px_rgba(0,0,0,.5)]"
             >
               <dl className="flex flex-col gap-2 text-[11px] leading-relaxed">

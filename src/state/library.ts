@@ -24,6 +24,8 @@ interface ScanState {
   currentPath: string;
   log: LogLine[];
   lastScanAt: number | null;
+  /** when the last walk finalized — the side HUD holds its "done" card briefly */
+  finishedAt: number | null;
   /** Explicit onboarding view state; reset() always returns to picker. */
   view: OnboardingView;
   setView: (v: OnboardingView) => void;
@@ -44,6 +46,7 @@ export const useScanStore = create<ScanState>((set) => ({
   currentPath: "",
   log: [],
   lastScanAt: null,
+  finishedAt: null,
   view: "picker",
 
   setView: (view) => set({ view }),
@@ -57,6 +60,7 @@ export const useScanStore = create<ScanState>((set) => ({
       total: 0,
       added: 0,
       currentPath: "",
+      finishedAt: null,
     }),
 
   setScanning: (rootId) =>
@@ -67,6 +71,7 @@ export const useScanStore = create<ScanState>((set) => ({
       total: 0,
       added: 0,
       currentPath: "",
+      finishedAt: null,
     }),
 
   applyProgress: (p) =>
@@ -90,6 +95,9 @@ export const useScanStore = create<ScanState>((set) => ({
         currentPath: p.currentPath,
         log,
         lastScanAt: p.phase === "finalize" ? Date.now() : s.lastScanAt,
+        // kept after `finish()` too, so a scan started from any screen still
+        // gets its "done" card even when the caller returns immediately
+        finishedAt: p.phase === "finalize" ? Date.now() : s.finishedAt,
       };
     }),
 
@@ -148,6 +156,8 @@ interface RootsState {
   refresh: () => Promise<void>;
   remove: (id: number) => Promise<void>;
   rescan: (id: number) => Promise<void>;
+  /** one pass over every root — the library shells' rescan button */
+  rescanAll: () => Promise<void>;
 }
 
 export const useRootsStore = create<RootsState>((set, get) => ({
@@ -180,6 +190,18 @@ export const useRootsStore = create<RootsState>((set, get) => ({
     useScanStore.getState().setScanning(id);
     try {
       await api.rescanRoot(id);
+    } finally {
+      useScanStore.getState().finish();
+      await get().refresh();
+      refreshLibraryData();
+    }
+  },
+
+  rescanAll: async () => {
+    // no root id up front: the first `scan-progress` event names the root it
+    // is walking, and that is what the HUD and the status line read
+    try {
+      await api.rescanAll();
     } finally {
       useScanStore.getState().finish();
       await get().refresh();

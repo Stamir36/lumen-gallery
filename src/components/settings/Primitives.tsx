@@ -83,7 +83,8 @@ export function SettingRow({
   );
 }
 
-/** The one switch in the app: h-6×w-11 pill, accent when on. */
+/** The one switch in the app — Material 3 switch: 52×32 track, 16dp outline
+ *  thumb when off, 24dp primary thumb when on. State layer + ripple included. */
 export function Toggle({
   on,
   onChange,
@@ -119,17 +120,23 @@ export function Toggle({
         role="switch"
         aria-checked={on}
         aria-label={label}
+        data-ripple=""
         onClick={() => onChange(!on)}
         className={cn(
-          "relative h-6 w-11 shrink-0 rounded-pill transition-colors duration-[160ms] ease-out",
-          on ? "bg-accent" : "bg-surface-3 hover:bg-surface-3/80",
+          "m3-state relative h-8 w-[52px] shrink-0 rounded-full",
+          "transition-colors duration-[var(--md-dur-short)] ease-[var(--md-ease-standard)]",
+          on
+            ? "bg-[var(--md-primary)]"
+            : "bg-[var(--md-surface-container-highest)] ring-2 ring-inset ring-[color:var(--md-outline)]",
         )}
       >
         <span
           className={cn(
-            "absolute top-0.5 h-5 w-5 rounded-pill bg-white shadow-[0_1px_3px_rgba(0,0,0,.4)]",
-            "transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-            on ? "left-[22px]" : "left-0.5",
+            "absolute top-1/2 -translate-y-1/2 rounded-full",
+            "transition-all duration-[var(--md-dur-medium)] ease-[var(--md-ease-emphasized)]",
+            on
+              ? "left-[24px] h-6 w-6 bg-[var(--md-on-primary)]"
+              : "left-1 h-4 w-4 bg-[var(--md-outline)]",
           )}
         />
       </button>

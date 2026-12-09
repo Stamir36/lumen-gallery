@@ -36,6 +36,9 @@ pub struct MediaRow {
     pub ext: String,
     pub size: i64,
     pub mtime: i64,
+    /// filesystem birth time (when the file appeared on this computer);
+    /// 0 on rows that predate the v11 migration
+    pub created: i64,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
@@ -61,6 +64,17 @@ fn mtime_secs(meta: &std::fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Birth time of the file ("appeared on this computer"). Not every filesystem
+/// reports it — fall back to mtime so the sort column is never 0 for a file
+/// that does have a usable date.
+fn created_secs(meta: &std::fs::Metadata) -> i64 {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_else(|| mtime_secs(meta))
 }
 
 /// A root counts as readable only if it exists, is a dir, and listdir succeeds
@@ -138,14 +152,16 @@ const UPSERT_BUDGET_MS: u128 = 150;
 /// the incoming SIZE and vice versa, which is true for every row, so a rescan of
 /// an unchanged folder rewrote all 9.4k rows every time. `excluded.*` cannot be
 /// mismatched with the bind order.
-const UPSERT_SQL: &str = r#"INSERT INTO media (root_id, path, kind, ext, size, mtime)
-   VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+const UPSERT_SQL: &str = r#"INSERT INTO media (root_id, path, path_lc, kind, ext, size, mtime, created)
+   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
    ON CONFLICT(path) DO UPDATE SET
      root_id = excluded.root_id,
+     path_lc = excluded.path_lc,
      kind    = excluded.kind,
      ext     = excluded.ext,
      size    = excluded.size,
-     mtime   = excluded.mtime
+     mtime   = excluded.mtime,
+     created = excluded.created
    WHERE media.mtime IS NOT excluded.mtime OR media.size IS NOT excluded.size"#;
 
 async fn upsert_chunk(
@@ -157,10 +173,12 @@ async fn upsert_chunk(
         let res = sqlx::query(UPSERT_SQL)
         .bind(c.root_id)
         .bind(&c.path)
+        .bind(c.path.to_lowercase())
         .bind(c.kind)
         .bind(&c.ext)
         .bind(c.size)
         .bind(c.mtime)
+        .bind(c.created)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -177,6 +195,7 @@ struct Candidate {
     ext: String,
     size: i64,
     mtime: i64,
+    created: i64,
 }
 
 /// Cooperative cancel tokens keyed by root_id (user pressed Cancel/Back).
@@ -305,6 +324,7 @@ pub async fn scan_root(
                     ext,
                     size: meta.len() as i64,
                     mtime: mtime_secs(&meta),
+                    created: created_secs(&meta),
                 });
             }
         }
@@ -469,7 +489,8 @@ mod tests {
                    kind TEXT NOT NULL,
                    ext TEXT NOT NULL,
                    size INTEGER NOT NULL DEFAULT 0,
-                   mtime INTEGER NOT NULL DEFAULT 0)",
+                   mtime INTEGER NOT NULL DEFAULT 0,
+                   created INTEGER NOT NULL DEFAULT 0)",
             )
             .execute(&pool)
             .await
@@ -483,6 +504,7 @@ mod tests {
                 ext: "jpg".into(),
                 size,
                 mtime,
+                created: mtime,
             };
 
             assert_eq!(

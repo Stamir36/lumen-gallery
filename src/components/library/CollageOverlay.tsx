@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
-import { Pause, Play, Rows3, Volume2, VolumeX, X } from "lucide-react";
+import { Pause, Play, Rows3, Shuffle, Volume2, VolumeX, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { type MediaRow } from "@/lib/api";
 import { useMediaSource } from "@/lib/mediaSource";
@@ -152,7 +152,16 @@ function layoutsFor(count: number): Layout[] {
   }
 }
 
-export function CollageOverlay({ rows, onClose }: { rows: MediaRow[]; onClose: () => void }) {
+export function CollageOverlay({
+  rows,
+  onClose,
+  onShuffle,
+}: {
+  rows: MediaRow[];
+  onClose: () => void;
+  /** random-collage mode: swap the whole set for a fresh pick */
+  onShuffle?: () => void;
+}) {
   const { t } = useTranslation();
   const reduced = useReducedMotion();
   const [variant, setVariant] = useState(0);
@@ -188,7 +197,7 @@ export function CollageOverlay({ rows, onClose }: { rows: MediaRow[]; onClose: (
       role="dialog"
       aria-modal="true"
       aria-label={t("collage.title")}
-      className="fixed inset-0 z-50 flex bg-black/96 p-6"
+      className="media-ink fixed inset-0 z-50 flex bg-black/96 p-6"
     >
       <div
         className="grid min-h-0 min-w-0 flex-1"
@@ -231,6 +240,17 @@ export function CollageOverlay({ rows, onClose }: { rows: MediaRow[]; onClose: (
             className="glass flex h-10 w-10 items-center justify-center rounded-pill text-tprimary transition-transform duration-[160ms] active:scale-[.97]"
           >
             {cascade === "play" ? <Pause size={16} /> : <Play size={16} />}
+          </button>
+        )}
+        {onShuffle && (
+          <button
+            type="button"
+            onClick={onShuffle}
+            title={t("collage.shuffle")}
+            aria-label={t("collage.shuffle")}
+            className="glass flex h-10 w-10 items-center justify-center rounded-pill text-tprimary transition-transform duration-[160ms] active:scale-[.97]"
+          >
+            <Shuffle size={16} />
           </button>
         )}
         {layouts.length > 1 && (

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import {
+  Activity,
   ArrowLeft,
   Camera,
   ChevronLeft,
@@ -11,18 +12,22 @@ import {
   Droplet,
   ExternalLink,
   EyeOff,
+  Film,
   FlipHorizontal,
   Gauge,
   Heart,
   Info,
   Maximize2,
+  Minus,
   MoreHorizontal,
   Palette,
   Pause,
   PanelRight,
   PictureInPicture2,
   Play,
+  Plus,
   Repeat,
+  Repeat1,
   RotateCcw,
   RotateCw,
   Shuffle,
@@ -43,6 +48,7 @@ import { thumbSrc } from "@/lib/thumbs";
 import { formatBytes, type MediaRow } from "@/lib/api";
 import { useMediaSource } from "@/lib/mediaSource";
 import { baseName } from "@/lib/format";
+import { clampRate, formatRate, rateFor, rateStep, rememberRate } from "@/lib/rateMemory";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { useAppSettings } from "@/lib/settings";
 import {
@@ -111,6 +117,15 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
+  /** the speed the decoder actually runs at (state is a render behind) */
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
+  /** a speed was chosen here: a remembered one must not override it */
+  const rateUserRef = useRef(false);
+  /** the mute below was made BY the speed rule — only that one is undone */
+  const autoMutedRef = useRef(false);
+  /** key repeat writes 30 values/s — the folder is remembered once */
+  const rateSaveTimer = useRef<number | undefined>(undefined);
   const [loop, setLoop] = useState(false);
   const [chrome, setChrome] = useState(true);
   /** pointer is over the control pill — idle-hide must hold (FIX 1) */
@@ -158,42 +173,207 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
   /** was the main element playing when VR was entered → resume on exit */
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [barHover, setBarHover] = useState(false);
-  const [scrub, setScrub] = useState<{ x: number; time: number } | null>(null);
+  /** A\u2013B repeat: the band on the timeline, and the chip above it */
+  const [ab, setAb] = useState<{ a: number; b: number | null } | null>(null);
+  const abRef = useRef<{ a: number; b: number | null } | null>(null);
+  abRef.current = ab;
+  /** live playback stats panel (fps, frames, drops, buffer, resolution) */
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [stats, setStats] = useState<{
+    fps: number;
+    frames: number;
+    dropped: number;
+    ahead: number;
+  } | null>(null);
+  /** auto-next: seconds left before the next queue item plays (null = off) */
+  const [endedIn, setEndedIn] = useState<number | null>(null);
   /** bubble preview element: shows the REAL frame at the hovered position */
   const bubble = useRef<HTMLVideoElement | null>(null);
-  /** scrub updates are coalesced to one state change per frame */
-  const scrubRef = useRef<{ x: number; time: number } | null>(null);
-  const scrubRaf = useRef(0);
-  const pushScrub = useCallback((next: { x: number; time: number } | null) => {
-    scrubRef.current = next;
-    if (scrubRaf.current) return;
-    scrubRaf.current = requestAnimationFrame(() => {
-      scrubRaf.current = 0;
-      setScrub(scrubRef.current);
-    });
-  }, []);
-
-  // Seek the bubble to the hovered position — at most once per frame, and never
-  // a re-seek for a movement the user cannot see (60 seeks/s on a 4K file would
-  // stall the decoder the playback itself depends on).
-  useEffect(() => {
-    const el = bubble.current;
-    if (!el || !scrub) return;
-    const id = requestAnimationFrame(() => {
-      try {
-        if (Math.abs(el.currentTime - scrub.time) > 0.05) {
-          el.currentTime = Math.max(0, scrub.time);
-        }
-      } catch {
-        /* metadata not ready yet — the next move retries */
-      }
-    });
-    return () => cancelAnimationFrame(id);
-  }, [scrub]);
+  /**
+   * The bubble, the fill, the knob and the big centre timecode are painted
+   * STRAIGHT TO THE DOM. A pointermove is not React work: routing it through
+   * state re-rendered this whole player at 60 Hz, which is a large part of the
+   * "viscous timeline" feel. Now a hover costs one style/text write per event.
+   */
+  const bubbleWrap = useRef<HTMLDivElement | null>(null);
+  const bubbleTime = useRef<HTMLParagraphElement | null>(null);
+  const bubbleSeek = useRef<number | null>(null);
+  const bubbleRaf = useRef(0);
+  const fillRef = useRef<HTMLSpanElement | null>(null);
+  const knobRef = useRef<HTMLSpanElement | null>(null);
+  const elapsedRef = useRef<HTMLSpanElement | null>(null);
+  const remainRef = useRef<HTMLSpanElement | null>(null);
+  const centerRef = useRef<HTMLDivElement | null>(null);
+  const centerTime = useRef<HTMLSpanElement | null>(null);
+  /** last bubble x (container-relative): the bubble mounts already in place */
+  const bubbleX = useRef<number | null>(null);
+  /** hovered time; rendered from the ref so a React re-render (timeupdate)
+      cannot wipe the imperatively written label */
+  const hoverTime = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [resume, setResume] = useState<Progress | null>(null);
   const hideAt = useRef<number>(0);
   const scrubbing = useRef(false);
+  /** the position the BAR shows while dragging: the pointer, not the decoder —
+      the fill used to move only on `timeupdate` (≈4 Hz), which made a drag feel
+      viscous instead of direct. Kept in a REF: the DOM is painted directly, so
+      a drag does not re-render the player at all. */
+  const dragTime = useRef<number | null>(null);
+  /** seeks coalesced to one per frame: a mouse emits >100 moves/s and every
+      one of them queued a decoder seek, stalling the very playback the drag is
+      supposed to preview */
+  const seekTarget = useRef<number | null>(null);
+  const seekRaf = useRef(0);
+  /** safety net for a seek that lands without `timeupdate` (paused video) */
+  const settleTimer = useRef<number | undefined>(undefined);
+  /** trackpad wheel accumulation: each event may be 1–3 px, while the decoder
+      reports its position only a few times a second — summing into one target
+      is what makes a swipe travel instead of nudging the same frame */
+  const wheelTarget = useRef<number | null>(null);
+  const wheelTimer = useRef<number | undefined>(undefined);
+  const seekTo = useCallback((time: number) => {
+    seekTarget.current = Math.max(0, time);
+    if (seekRaf.current) return;
+    seekRaf.current = requestAnimationFrame(() => {
+      seekRaf.current = 0;
+      const el = vrVideo.current ?? video.current;
+      const next = seekTarget.current;
+      if (!el || next === null) return;
+      try {
+        el.currentTime = next;
+      } catch {
+        /* metadata not ready — the next move retries */
+      }
+    });
+  }, []);
+  useEffect(
+    () => () => {
+      if (seekRaf.current) cancelAnimationFrame(seekRaf.current);
+      if (bubbleRaf.current) cancelAnimationFrame(bubbleRaf.current);
+      window.clearTimeout(settleTimer.current);
+      window.clearTimeout(wheelTimer.current);
+    },
+    [],
+  );
+
+  /**
+   * Duration read from a REF: the painter below is called from pointermove and
+   * from a playback effect, and neither may depend on which render created it.
+   */
+  const durationRef = useRef(0);
+  durationRef.current = duration;
+
+  /**
+   * THE single painter for the progress row: fill, knob, both timecodes and the
+   * slider's value. Previously the same four properties were written by React
+   * in JSX AND imperatively on drag/hover — two writers, and every 4 Hz
+   * `timeupdate` render put the bar back a frame. Now React renders the SHELL
+   * only; this function owns the values, and the effect below feeds it playback
+   * position while no drag is live.
+   */
+  const paintBar = useCallback((t: number) => {
+    const total = durationRef.current;
+    const ratio = total > 0 ? Math.min(1, Math.max(0, t / total)) : 0;
+    if (fillRef.current) fillRef.current.style.width = `${ratio * 100}%`;
+    if (knobRef.current) knobRef.current.style.left = `${ratio * 100}%`;
+    if (elapsedRef.current) elapsedRef.current.textContent = clock(t);
+    if (remainRef.current) remainRef.current.textContent = `−${clock(Math.max(0, total - t))}`;
+    if (barRef.current) barRef.current.setAttribute("aria-valuenow", String(Math.round(t)));
+  }, []);
+
+  /** paint the drag position: the bar plus the big centre number */
+  const paintDrag = useCallback(
+    (t: number) => {
+      paintBar(t);
+      if (centerTime.current) centerTime.current.textContent = clock(t);
+      if (centerRef.current) centerRef.current.style.opacity = "1";
+    },
+    [paintBar],
+  );
+
+  /** drop the big centre number and hand the bar back to the decoder */
+  const endDrag = useCallback(() => {
+    dragTime.current = null;
+    if (centerRef.current) centerRef.current.style.opacity = "0";
+    const el = vrVideo.current ?? video.current;
+    if (el) paintBar(el.currentTime);
+  }, [paintBar]);
+
+  // playback → bar (the only writer while no scrub is active)
+  useEffect(() => {
+    if (dragTime.current === null && !scrubbing.current) paintBar(current);
+  }, [current, duration, paintBar]);
+
+  // the bubble mounts on hover: give it the last pointer position at once, so
+  // it never flashes at x=0 before the first pointermove
+  useEffect(() => {
+    if (!barHover) return;
+    if (bubbleWrap.current) {
+      bubbleWrap.current.style.left = `${bubbleX.current ?? 68}px`;
+      bubbleWrap.current.style.opacity = hoverTime.current === null ? "0" : "1";
+    }
+    if (bubbleTime.current && hoverTime.current !== null) {
+      bubbleTime.current.textContent = clock(hoverTime.current);
+    }
+  }, [barHover]);
+
+  // "Continue from 12:34" is a hint, not furniture: it leaves by itself
+  useEffect(() => {
+    if (!resume) return;
+    const id = window.setTimeout(() => setResume(null), 8_000);
+    return () => window.clearTimeout(id);
+  }, [resume]);
+
+  // auto-next: counts down to the next file when a film ends; cancel keeps
+  // the last frame, play steps immediately
+  useEffect(() => {
+    if (endedIn === null) return;
+    if (endedIn <= 0) {
+      setEndedIn(null);
+      useViewer.getState().step(1);
+      return;
+    }
+    const id = window.setTimeout(
+      () => setEndedIn((s) => (s === null ? null : s - 1)),
+      1_000,
+    );
+    return () => window.clearTimeout(id);
+  }, [endedIn]);
+
+  // live playback stats: decoded fps, dropped frames and buffer ahead, read
+  // once per 500ms only while the panel is open (two property reads)
+  useEffect(() => {
+    if (!statsOpen) return;
+    let lastFrames = 0;
+    let lastAt = 0;
+    const sample = () => {
+      const el = vrVideo.current ?? video.current;
+      if (!el) return;
+      const now = performance.now();
+      const q =
+        typeof el.getVideoPlaybackQuality === "function"
+          ? el.getVideoPlaybackQuality()
+          : null;
+      const total = q?.totalVideoFrames ?? 0;
+      const dropped = q?.droppedVideoFrames ?? 0;
+      const dt = lastAt ? (now - lastAt) / 1000 : 0;
+      const fps = dt > 0.2 && total >= lastFrames ? (total - lastFrames) / dt : 0;
+      lastFrames = total;
+      lastAt = now;
+      let ahead = 0;
+      const b = el.buffered;
+      for (let i = 0; i < b.length; i += 1) {
+        if (b.start(i) <= el.currentTime && el.currentTime <= b.end(i)) {
+          ahead = b.end(i) - el.currentTime;
+          break;
+        }
+      }
+      setStats({ fps, frames: total, dropped, ahead });
+    };
+    sample();
+    const id = window.setInterval(sample, 500);
+    return () => window.clearInterval(id);
+  }, [statsOpen]);
 
   const queue = useViewer((s) => s.queue);
   const index = useViewer((s) => s.index);
@@ -219,6 +399,10 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
   // for the snapshot; with the asset protocol frames are tainted: playback
   // fine, snapshot hidden (the button is simply not rendered).
   const { src, clean: srcClean } = useMediaSource(row.path);
+  // SEAMLESS AUTO-NEXT: the next queue item is read while this one plays,
+  // so the hand-over does not have to open the file from a cold start
+  const nextQueuePath = useViewer((s) => s.queue[s.index + 1]?.path ?? null);
+  const nextQueueMedia = useMediaSource(nextQueuePath);
   // profiler: each new row restarts the load timer (source → first frame)
   useEffect(() => {
     videoPerfReset();
@@ -458,6 +642,72 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
     [poke],
   );
 
+  /** `[` starts the A point at the current frame */
+  const setAbA = useCallback(() => {
+    const el = vrVideo.current ?? video.current;
+    if (!el) return;
+    const a = el.currentTime;
+    const cur = abRef.current;
+    const keepB = cur?.b != null && cur.b > a ? cur.b : null;
+    setAb({ a, b: keepB });
+    poke();
+  }, [poke]);
+
+  /** `]` sets the B point; it must lie AFTER A, else it says why */
+  const setAbB = useCallback(() => {
+    const el = vrVideo.current ?? video.current;
+    if (!el) return;
+    const a = abRef.current?.a ?? 0;
+    const b = el.currentTime;
+    if (b <= a + 0.2) {
+      toast.info(t("player.ab_hint"));
+      return;
+    }
+    setAb({ a, b });
+    poke();
+  }, [poke, t]);
+
+  const clearAb = useCallback(() => setAb(null), []);
+
+  /** one entry point for the overflow item: start, or clear when already set */
+  const abLoop = useCallback(() => {
+    if (abRef.current) clearAb();
+    else setAbA();
+  }, [clearAb, setAbA]);
+
+  /** the one way to change speed: clamp 0.25–4× in 0.05 steps, apply to the
+   *  decoder, keep voices natural and remember the folder's choice */
+  const applyRate = useCallback(
+    (next: number, remember = true) => {
+      const r = clampRate(next);
+      const prev = rateRef.current;
+      rateUserRef.current = true;
+      rateRef.current = r;
+      setRate(r);
+      const el = vrVideo.current ?? video.current;
+      if (el) {
+        el.playbackRate = r;
+        // Chromium chipmunks above 1× without this; 4× still sounds human
+        el.preservesPitch = true;
+      }
+      // speech above 2× is noise: mute it, and undo only the mute WE made
+      if (r > 2 && prev <= 2 && !muted) {
+        autoMutedRef.current = true;
+        applyVolume(0);
+        toast.info(t("player.speed_mute_hint"));
+      } else if (r <= 2 && autoMutedRef.current) {
+        autoMutedRef.current = false;
+        applyVolume(1);
+      }
+      if (!remember) return;
+      window.clearTimeout(rateSaveTimer.current);
+      rateSaveTimer.current = window.setTimeout(() => {
+        void rememberRate(row.path, r);
+      }, 700);
+    },
+    [applyVolume, muted, row.path, t],
+  );
+
   // ---------- keyboard map (STEP 2 contract) ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -509,6 +759,21 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
         if (el) el.currentTime = Math.max(0, el.currentTime - 1 / 25);
       } else if (e.key === "." || e.key === ">") {
         if (el) el.currentTime = Math.min(el.duration || 0, el.currentTime + 1 / 25);
+      } else if (e.key === "+" || e.key === "=") {
+        // held down, the OS key repeat glides the speed in 0.05 steps
+        e.preventDefault();
+        applyRate(rateStep(rateRef.current, 0.05));
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        applyRate(rateStep(rateRef.current, -0.05));
+      } else if (e.code === "BracketLeft") {
+        // e.code, not e.key: "[" is the "х" key on a Russian layout
+        setAbA();
+      } else if (e.code === "BracketRight") {
+        setAbB();
+      } else if (e.key === "Backspace" && abRef.current) {
+        e.preventDefault();
+        clearAb();
       } else if (/^[0-9]$/.test(e.key)) {
         if (el && el.duration) {
           el.currentTime = (el.duration * Number(e.key)) / 10;
@@ -517,7 +782,23 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [applyVolume, row, seekBy, toggle, toggleFavorite, toggleInfo, volume, muted, revealControls, vrMode, exitVr]);
+  }, [
+    applyRate,
+    applyVolume,
+    clearAb,
+    exitVr,
+    muted,
+    revealControls,
+    row,
+    seekBy,
+    setAbA,
+    setAbB,
+    toggle,
+    toggleFavorite,
+    toggleInfo,
+    volume,
+    vrMode,
+  ]);
 
   // P1: the color sheet is its own surface — Esc closes IT, not the viewer.
   useEffect(() => {
@@ -576,17 +857,50 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
   }, []);
 
   // wheel = volume, attached natively so preventDefault is allowed (a passive
-  // React handler cannot cancel the gesture)
+  // React handler cannot cancel the gesture).
+  //
+  // EXCEPT over the timeline (trackpad check): a two-finger swipe there used to
+  // change the volume — the gesture the hand already makes over a scrubber
+  // did the wrong thing. Now the same swipe seeks, pixel-accurately (the track
+  // width maps to the duration), and the volume wheel keeps the rest of the
+  // stage.
   useEffect(() => {
     const el = shell.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      const overTimeline =
+        e.target instanceof Element && !!e.target.closest("[data-timeline]");
+      if (overTimeline) {
+        const target = vrVideo.current ?? video.current;
+        const bar = barRef.current;
+        if (!target || !bar || !Number.isFinite(target.duration) || target.duration <= 0) {
+          e.preventDefault();
+          return;
+        }
+        e.preventDefault();
+        const delta =
+          Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const seconds = (delta / Math.max(1, bar.clientWidth)) * target.duration;
+        const next = Math.min(
+          target.duration,
+          Math.max(0, (wheelTarget.current ?? target.currentTime) + seconds),
+        );
+        wheelTarget.current = next;
+        window.clearTimeout(wheelTimer.current);
+        // a new gesture (or a pause) starts from the decoder's real position
+        wheelTimer.current = window.setTimeout(() => {
+          wheelTarget.current = null;
+        }, 400);
+        seekTo(next);
+        poke();
+        return;
+      }
       e.preventDefault();
       applyVolume(volume + (e.deltaY < 0 ? 0.05 : -0.05));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [applyVolume, volume]);
+  }, [applyVolume, volume, seekTo, poke]);
 
   const onFullscreen = () => {
     const el = shell.current;
@@ -617,8 +931,13 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
     }
   };
 
-  const progress = duration > 0 ? Math.min(1, current / duration) : 0;
+  // a drag owns the bar while it is live (paintDrag); otherwise the playback
+  // effect above feeds it — no second, React-rendered copy of the position
   const bufferedRatio = duration > 0 ? Math.min(1, buffered / duration) : 0;
+  // the rail is only REAL when there is somewhere to go: with one item the
+  // panel is not rendered, so the timeline must not reserve its gutter and the
+  // "up next" button must not be offered
+  const railOpen = stripOpen && queue.length > 1 && !manualHide;
   const fav = favoriteOf(row);
   const nextRow = queue[index + 1];
   const canPrev = index > 0;
@@ -631,6 +950,14 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
   // FIX 3: the manual hide (H / pill button) wins over everything else.
   const showChrome = !manualHide && (chrome || !!error);
 
+  // the timeline unmounts with the chrome and mounts empty (React no longer
+  // renders its values): paint the current frame as soon as it is back
+  useEffect(() => {
+    if (!showChrome) return;
+    const el = vrVideo.current ?? video.current;
+    paintBar(dragTime.current ?? el?.currentTime ?? 0);
+  }, [showChrome, paintBar]);
+
   return (
     <div
       ref={shell}
@@ -640,6 +967,21 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
       onDoubleClick={onFullscreen}
     >
       {/* ---------- ambient mode ---------- */}
+      {/* SEAMLESS AUTO-NEXT: the next file is buffered (hidden) while this
+          one plays, so after the countdown the hand-over finds the bytes
+          already read instead of opening the file from zero */}
+      {nextQueuePath && nextQueueMedia.src && !vrMode && (
+        <video
+          key={nextQueuePath}
+          src={nextQueueMedia.src}
+          preload="auto"
+          muted
+          playsInline
+          aria-hidden
+          tabIndex={-1}
+          className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0"
+        />
+      )}
       {ambience && !error && src && !vrMode && (
         <video
           ref={ambient}
@@ -683,12 +1025,33 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
             }).catch(() => undefined);
           }
           e.currentTarget.volume = volume;
+          // the folder's remembered speed applies before the first frame; a
+          // speed the user already chose in this file is not overridden
+          e.currentTarget.playbackRate = rateRef.current;
+          e.currentTarget.preservesPitch = true;
+          void rateFor(row.path).then((remembered) => {
+            if (rateUserRef.current) return;
+            rateUserRef.current = true;
+            rateRef.current = remembered;
+            setRate(remembered);
+            const el = vrVideo.current ?? video.current;
+            if (el) el.playbackRate = remembered;
+          });
           // Settings › Appearance: play at once (the click that opened the
           // viewer is the user activation WebView2 requires for sound)
           if (videoAutoplay) void e.currentTarget.play().catch(() => undefined);
         }}
         onTimeUpdate={(e) => {
-          setCurrent(e.currentTarget.currentTime);
+          const t = e.currentTarget.currentTime;
+          // A–B repeat: jump back to A the moment B is reached (an endless
+          // loop of the selected segment, like a sampler)
+          const seg = abRef.current;
+          if (seg && seg.b !== null && t >= seg.b) {
+            e.currentTarget.currentTime = seg.a;
+            setCurrent(seg.a);
+            return;
+          }
+          setCurrent(t);
           if (ambient.current && Math.abs(ambient.current.currentTime - e.currentTarget.currentTime) > 1) {
             ambient.current.currentTime = e.currentTarget.currentTime;
           }
@@ -698,14 +1061,27 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
           if (b.length > 0) setBuffered(b.end(b.length - 1));
         }}
         onSeeking={() => videoPerfSeekStart()}
-        onSeeked={() => videoPerfSeeked()}
+        onSeeked={() => {
+          videoPerfSeeked();
+          // the optimistic drag position hands over HERE as well: a seek on a
+          // PAUSED video completes without ever emitting `timeupdate`, which
+          // used to leave the big timecode frozen on screen
+          if (!scrubbing.current) endDrag();
+        }}
         onWaiting={() => videoPerfWaiting(true)}
         onPlaying={() => videoPerfWaiting(false)}
         onCanPlay={() => videoPerfWaiting(false)}
         onPlay={() => {
           setPlaying(true);
+          setEndedIn(null); // the user took over: the auto-next card leaves
           poke();
           void ambient.current?.play().catch(() => undefined);
+        }}
+        onEnded={() => {
+          // the last position of a finished film is final — save it even though
+          // the element is paused; then arm the auto-next countdown
+          void saveNow(true);
+          if (queue.length > 1 && nextRow) setEndedIn(5);
         }}
         onPause={() => {
           setPlaying(false);
@@ -722,6 +1098,22 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
           setError(code === MEDIA_ERR_NETWORK ? "io" : "codec");
         }}
       />
+
+      {/* big centred timecode while the timeline is being dragged: the bar is a
+          few pixels tall and the hover bubble is small, so the number you are
+          scrubbing to has to be readable without looking away from the frame */}
+      <div
+        ref={centerRef}
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center opacity-0 transition-opacity duration-150"
+      >
+        {/* text is written by paintDrag ONLY — rendering it here as well is
+            what let a 4 Hz timeupdate wipe a 60 Hz scrub */}
+        <span
+          ref={centerTime}
+          className="timecode rounded-viewer bg-black/45 px-6 py-2 text-[56px] leading-none text-white/90 shadow-[0_8px_30px_rgba(0,0,0,.45)] backdrop-blur-sm"
+        />
+      </div>
 
       {/* ---------- VR immersion (SBS 180): mono 180° projection. Draws from
           a DEDICATED CORS-clean element (FIX 1): crossOrigin must be set on a
@@ -774,7 +1166,7 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
       <div
         data-tauri-drag-region="true"
         onMouseDown={(e) => {
-          if (e.buttons === 1) void getCurrentWindow().startDragging();
+          if (e.button === 0) void getCurrentWindow().startDragging();
         }}
         className="absolute inset-x-0 top-0 z-30 h-16 cursor-default"
       />
@@ -791,11 +1183,12 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
             transition={{ type: "spring", stiffness: 260, damping: 26 }}
             data-tauri-drag-region="true"
             onMouseDown={(e) => {
-              // only the bar's own background drags; every control (and the
-              // name pill) is a child that becomes the event target itself
-              if (e.target === e.currentTarget && e.buttons === 1) {
-                void getCurrentWindow().startDragging();
-              }
+              // the whole strip drags except controls: the name pill is
+              // pointer-events-none, so it used to be a dead stretch
+              if (e.button !== 0) return;
+              const target = e.target as Element | null;
+              if (target?.closest("button, a, input, [role='slider']")) return;
+              void getCurrentWindow().startDragging();
             }}
             className="absolute inset-x-4 top-4 z-40 flex items-center gap-2"
           >
@@ -840,19 +1233,23 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
 
             {/* RIGHT — the quiet actions, pushed to the far edge */}
             <div className="ml-auto flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                aria-label={t("viewer.shuffle")}
-                title={t(shuffled ? "viewer.shuffle_off" : "viewer.shuffle")}
-                aria-pressed={shuffled}
-                onClick={toggleShuffle}
-                className={cn(
-                  "glass flex h-10 w-10 items-center justify-center rounded-pill transition-colors duration-[160ms]",
-                  shuffled ? "text-accent" : "text-tsecondary hover:text-tprimary",
-                )}
-              >
-                <Shuffle size={17} />
-              </button>
+              {/* a one-item queue has nothing to reorder: the control would
+                  be dead, so it is not rendered */}
+              {queue.length > 1 && (
+                <button
+                  type="button"
+                  aria-label={t("viewer.shuffle")}
+                  title={t(shuffled ? "viewer.shuffle_off" : "viewer.shuffle")}
+                  aria-pressed={shuffled}
+                  onClick={toggleShuffle}
+                  className={cn(
+                    "glass flex h-10 w-10 items-center justify-center rounded-pill transition-colors duration-[160ms]",
+                    shuffled ? "text-accent" : "text-tsecondary hover:text-tprimary",
+                  )}
+                >
+                  <Shuffle size={17} />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={t("viewer.info")}
@@ -897,10 +1294,188 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
               }
               setResume(null);
             }}
-            className="glass absolute bottom-36 left-1/2 z-40 -translate-x-1/2 rounded-pill px-4 py-2 font-mono text-[11px] text-tprimary"
+            className="glass absolute bottom-64 left-1/2 z-40 -translate-x-1/2 rounded-pill px-4 py-2 font-mono text-[11px] text-tprimary"
           >
             {t("player.resume", { time: clock(resume.positionMs / 1000) })}
           </motion.button>
+        )}
+      </AnimatePresence>
+
+      {/* ---------- A–B repeat chip (top centre, under the top bar) ---------- */}
+      <AnimatePresence>
+        {ab && showChrome && (
+          <motion.div
+            initial={reduced ? false : { y: -8 }}
+            animate={{ y: 0 }}
+            exit={reduced ? { opacity: 0 } : { y: -8 }}
+            transition={{ type: "spring", stiffness: 260, damping: 26 }}
+            className="glass absolute left-1/2 top-20 z-40 flex -translate-x-1/2 items-center gap-2 rounded-pill py-1 pl-3 pr-1.5"
+          >
+            <Repeat1 size={13} className="shrink-0 text-accent" />
+            <span className="font-mono text-[10.5px] tabular-nums text-tsecondary">
+              {ab.b === null
+                ? t("player.ab_a", { time: clock(ab.a) })
+                : `${clock(ab.a)} – ${clock(ab.b)}`}
+            </span>
+            {ab.b === null && (
+              <button
+                type="button"
+                onClick={setAbB}
+                title={t("player.ab_b")}
+                aria-label={t("player.ab_b")}
+                className="rounded-pill bg-white/[.10] px-2 py-0.5 font-mono text-[10px] text-tprimary transition-colors hover:bg-white/[.16]"
+              >
+                B
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={t("player.ab_clear")}
+              title={t("player.ab_clear")}
+              onClick={clearAb}
+              className="flex h-6 w-6 items-center justify-center rounded-pill text-ttertiary transition-colors hover:bg-white/[.10] hover:text-tprimary"
+            >
+              <X size={12} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ---------- auto-next card: the film ended, the queue offers the rest ---------- */}
+      <AnimatePresence>
+        {endedIn !== null && nextRow && !error && (
+          <motion.div
+            initial={reduced ? false : { y: 12, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={reduced ? { opacity: 0 } : { y: 12, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 260, damping: 26 }}
+            /* above the timeline, and left of the up-next rail when it is open */
+            className="glass absolute bottom-40 z-40 flex w-[330px] items-center gap-3 rounded-viewer p-2.5 shadow-[0_16px_48px_rgba(0,0,0,.5)]"
+            style={{ right: railOpen ? 168 : 16 }}
+          >
+            <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-[10px] bg-black">
+              {nextRow.thumbPath ? (
+                <img
+                  src={thumbSrc(nextRow.thumbPath)}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="flex h-full w-full items-center justify-center text-ttertiary">
+                  <Film size={18} />
+                </span>
+              )}
+              <span className="absolute right-1 top-1 rounded-pill bg-black/70 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-white">
+                {endedIn}
+              </span>
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-ttertiary">
+                {t("player.ended_next")}
+              </p>
+              <p className="truncate text-[12.5px] font-medium text-tprimary">
+                {baseName(nextRow.path)}
+              </p>
+              <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-pill bg-white/10">
+                <span
+                  className="block h-full bg-accent transition-[width] duration-1000 ease-linear"
+                  style={{ width: `${((5 - endedIn) / 5) * 100}%` }}
+                />
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-col gap-1">
+              <button
+                type="button"
+                aria-label={t("player.ended_play")}
+                title={t("player.ended_play")}
+                onClick={() => {
+                  setEndedIn(null);
+                  useViewer.getState().step(1);
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-pill bg-white text-black transition-transform duration-150 active:scale-95"
+              >
+                <Play size={14} fill="currentColor" strokeWidth={0} />
+              </button>
+              <button
+                type="button"
+                aria-label={t("player.ended_cancel")}
+                title={t("player.ended_cancel")}
+                onClick={() => setEndedIn(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-pill bg-white/[.08] text-tsecondary transition-colors hover:bg-white/[.14] hover:text-tprimary"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ---------- playback stats panel (right, under the top bar) ---------- */}
+      <AnimatePresence>
+        {statsOpen && !error && (
+          <motion.aside
+            initial={reduced ? false : { opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: "easeOut" }}
+            className="glass absolute right-4 top-20 z-40 w-[284px] rounded-viewer p-4 shadow-[0_16px_48px_rgba(0,0,0,.5)]"
+          >
+            <header className="mb-3 flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-[12.5px] font-semibold text-tprimary">
+                <span
+                                  className={cn("h-1.5 w-1.5 shrink-0 rounded-full",
+                    playing
+                      ? "bg-accent shadow-[0_0_8px_var(--accent-strong)]"
+                      : "bg-white/25",
+                  )}
+                />
+                <span className="truncate whitespace-nowrap">{t("player.stats")}</span>
+              </h3>
+              <button
+                type="button"
+                aria-label={t("viewer.close")}
+                title={t("viewer.close")}
+                onClick={() => setStatsOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-control text-tsecondary transition-colors duration-150 hover:bg-white/[.10] hover:text-tprimary"
+              >
+                <X size={14} />
+              </button>
+            </header>
+            <dl className="flex flex-col gap-1.5 font-mono text-[10.5px]">
+              {[
+                [t("player.stats_fps"), stats && stats.fps > 0 ? stats.fps.toFixed(0) : "—"],
+                [t("player.stats_frames"), stats ? String(stats.frames) : "—"],
+                [
+                  t("player.stats_dropped"),
+                  stats
+                    ? `${stats.dropped}${
+                        stats.frames > 0
+                          ? ` (${((stats.dropped / stats.frames) * 100).toFixed(1)}%)`
+                          : ""
+                      }`
+                    : "—",
+                ],
+                [
+                  t("player.stats_buffer"),
+                  stats ? `${stats.ahead.toFixed(1)} s` : "—",
+                ],
+                [
+                  t("player.stats_res"),
+                  nat.w && nat.h ? `${nat.w}×${nat.h}` : "—",
+                ],
+                [t("player.stats_speed"), `${rate}×`],
+                [
+                  t("player.stats_volume"),
+                  muted ? t("player.mute") : `${Math.round(volume * 100)}%`,
+                ],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-baseline justify-between gap-3">
+                  <dt className="text-ttertiary">{label}</dt>
+                  <dd className="tabular-nums text-tprimary">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </motion.aside>
         )}
       </AnimatePresence>
 
@@ -996,7 +1571,7 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
 
       {/* ---------- right rail: up next (collapsible) ---------- */}
       <AnimatePresence>
-        {stripOpen && !manualHide && queue.length > 1 && (
+        {railOpen && (
           <motion.aside
             initial={reduced ? false : { x: 20 }}
             animate={{ x: 0 }}
@@ -1029,18 +1604,71 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
             animate={{ y: 0 }}
             exit={reduced ? { opacity: 0 } : { y: 16 }}
             transition={{ type: "spring", stiffness: 260, damping: 26 }}
+            data-timeline=""
             className="absolute bottom-24 left-0 z-40 transition-[right] duration-[180ms] ease-out"
-            style={{ right: stripOpen ? 156 : 0 }}
+            style={{ right: railOpen ? 156 : 0 }}
             onPointerEnter={() => setBarHover(true)}
             onPointerLeave={() => {
               setBarHover(false);
-              pushScrub(null);
+              bubbleX.current = null;
+              hoverTime.current = null;
+            }}
+            // the WHOLE row tracks the pointer, not just the 10px track: near
+            // the window edge the pointer is over the margin, and the bubble
+            // used to stay parked at its default position there
+            onPointerMove={(e) => {
+              const bar = barRef.current;
+              if (!bar) return;
+              const rect = bar.getBoundingClientRect();
+              const hostRect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              const t = ratio * duration;
+
+              // BUBBLE: centred on the pointer but CLAMPED to the window, so it
+              // never hangs off the left/right edge (it is 136px wide, so half
+              // of it plus a margin is the smallest legal centre)
+              const half = 68;
+              const pad = 10;
+              const cx = Math.min(
+                hostRect.width - half - pad,
+                Math.max(half + pad, e.clientX - hostRect.left),
+              );
+              bubbleX.current = cx;
+              hoverTime.current = t;
+              if (bubbleWrap.current) {
+                bubbleWrap.current.style.left = `${cx}px`;
+                bubbleWrap.current.style.opacity = "1";
+              }
+              if (bubbleTime.current) bubbleTime.current.textContent = clock(t);
+
+              // the bubble seeks to the hovered frame — one per frame, and
+              // never a re-seek for a movement the eye cannot see
+              bubbleSeek.current = t;
+              if (!bubbleRaf.current) {
+                bubbleRaf.current = requestAnimationFrame(() => {
+                  bubbleRaf.current = 0;
+                  const el = bubble.current;
+                  const at = bubbleSeek.current;
+                  if (!el || at === null) return;
+                  try {
+                    if (Math.abs(el.currentTime - at) > 0.05) el.currentTime = Math.max(0, at);
+                  } catch {
+                    /* metadata not ready yet — the next move retries */
+                  }
+                });
+              }
+
+              if (scrubbing.current) {
+                dragTime.current = t;
+                paintDrag(t);
+                seekTo(t);
+              }
             }}
           >
-        {barHover && scrub && (
+        {barHover && (
           <div
-            className="glass pointer-events-none absolute -top-20 w-[136px] -translate-x-1/2 rounded-viewer p-1"
-            style={{ left: scrub.x }}
+            ref={bubbleWrap}
+            className="glass pointer-events-none absolute bottom-full z-50 mb-2 w-[136px] -translate-x-1/2 rounded-viewer p-1 opacity-0 transition-opacity duration-100"
           >
             <div className="relative h-[68px] w-full overflow-hidden rounded-[10px] bg-black">
               {/* the cached thumbnail sits underneath; the real frame is seeked
@@ -1066,9 +1694,7 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
                 className="absolute inset-0 h-full w-full object-cover"
               />
             </div>
-            <p className="timecode mt-1 text-center text-[10px] text-tsecondary">
-              {clock(scrub.time)}
-            </p>
+            <p ref={bubbleTime} className="timecode mt-1 text-center text-[10px] text-tsecondary" />
           </div>
         )}
         {/* Material You scrubber: a thick rounded track that grows under the
@@ -1080,54 +1706,70 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
           aria-label={t("player.seek")}
           aria-valuemin={0}
           aria-valuemax={Math.round(duration)}
-          aria-valuenow={Math.round(current)}
           tabIndex={0}
           onPointerDown={(e) => {
             scrubbing.current = true;
             (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+            window.clearTimeout(settleTimer.current);
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            const el = vrVideo.current ?? video.current;
-            if (el && duration) el.currentTime = ratio * duration;
+            const t = ratio * duration;
+            // the fill jumps to the pointer at once; the decoder follows
+            dragTime.current = t;
+            paintDrag(t);
+            seekTo(t);
             poke();
-          }}
-          onPointerMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            pushScrub({ x: e.clientX - rect.left, time: ratio * duration });
-            if (scrubbing.current) {
-              const el = vrVideo.current ?? video.current;
-              if (el && duration) el.currentTime = ratio * duration;
-            }
           }}
           onPointerUp={() => {
             scrubbing.current = false;
+            // belt and braces: if no `seeked` arrives, drop the overlay anyway
+            settleTimer.current = window.setTimeout(endDrag, 800);
+          }}
+          onPointerCancel={() => {
+            scrubbing.current = false;
+            settleTimer.current = window.setTimeout(endDrag, 800);
           }}
           className={cn(
             "group relative mx-6 cursor-pointer rounded-pill bg-white/12 transition-[height] duration-[160ms] ease-out",
-            barHover || scrub !== null ? "h-2.5" : "h-1.5",
+            barHover ? "h-2.5" : "h-1.5",
           )}
         >
+          {/* A–B repeat segment: tinted band from A to B, under the fill */}
+          {ab && ab.b !== null && duration > 0 && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 rounded-pill bg-accent/30 ring-1 ring-inset ring-accent/60"
+              style={{
+                left: `${(ab.a / duration) * 100}%`,
+                width: `${Math.max(0, ((ab.b - ab.a) / duration) * 100)}%`,
+              }}
+            />
+          )}
           {/* buffered ghost */}
           <span
             className="pointer-events-none absolute inset-y-0 left-0 rounded-pill bg-white/20"
             style={{ width: `${bufferedRatio * 100}%` }}
           />
           <span
+            ref={fillRef}
             className="pointer-events-none absolute inset-y-0 left-0 rounded-pill bg-accent"
-            style={{ width: `${progress * 100}%` }}
           />
           <span
+            ref={knobRef}
             className={cn(
               "pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_10px_rgba(0,0,0,.55)] transition-transform duration-[140ms] ease-out",
-              barHover || scrub !== null ? "scale-100" : "scale-[.72]",
+              barHover ? "scale-100" : "scale-[.72]",
             )}
-            style={{ left: `${progress * 100}%` }}
           />
         </div>
+        {/* elapsed · remaining · total: the remaining time is the number you
+            actually want when deciding whether to keep watching */}
         <div className="mx-6 mt-1 flex items-center justify-between text-[11px] text-ttertiary">
-          <span className="timecode">{clock(current)}</span>
-          <span className="timecode">{clock(duration)}</span>
+          <span ref={elapsedRef} className="timecode" />
+          <span className="flex items-center gap-3">
+            <span ref={remainRef} className="timecode text-white/30" />
+            <span className="timecode">{clock(duration)}</span>
+          </span>
         </div>
           </motion.div>
         )}
@@ -1148,6 +1790,18 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
               pillAlign === "right" && "right-6",
               pillAlign === "center" && "left-1/2 -translate-x-1/2",
             )}
+            /* NARROW WINDOW + open up-next rail: the rail is 144px of stage, so
+               a centred pill used to run under it (user check). Centre on the
+               visible stage, and keep the right-anchored variant clear too. */
+            style={
+              railOpen
+                ? pillAlign === "center"
+                  ? { left: "calc(50% - 78px)" }
+                  : pillAlign === "right"
+                    ? { right: 162 }
+                    : undefined
+                : undefined
+            }
             role="toolbar"
             aria-label={t("viewer.controls")}
             onPointerEnter={() => setPillHover(true)}
@@ -1238,7 +1892,7 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
                     className="flex h-10 items-center gap-1 rounded-pill px-2 font-mono text-[11px] text-tsecondary transition-colors hover:bg-white/[.08] hover:text-tprimary"
                   >
                     <Gauge size={17} />
-                    {rate}×
+                    {formatRate(rate)}
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
@@ -1246,26 +1900,50 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
                     side="top"
                     align="center"
                     sideOffset={10}
-                    className="z-[140] min-w-[148px] rounded-control bg-surface-2 p-1 shadow-[0_16px_48px_rgba(0,0,0,.5)]"
+                    className="z-[140] w-[190px] rounded-control bg-surface-2 p-1 shadow-[0_16px_48px_rgba(0,0,0,.5)]"
                   >
-                    {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
+                    {/* stepper: ±0.05 per press, and holding the key glides
+                        (the OS key repeat does the ramping) */}
+                    <div className="mb-1 flex items-center justify-between gap-1 rounded-[10px] bg-white/[.04] p-0.5">
+                      <button
+                        type="button"
+                        aria-label={t("player.speed_down")}
+                        title={t("player.speed_down")}
+                        onClick={() => applyRate(rateStep(rateRef.current, -0.05))}
+                        className="flex h-7 w-7 items-center justify-center rounded-[8px] text-tsecondary transition-colors hover:bg-white/[.08] hover:text-tprimary"
+                      >
+                        <Minus size={13} />
+                      </button>
+                      <span className="font-mono text-[12px] tabular-nums text-tprimary">
+                        {formatRate(rate)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={t("player.speed_up")}
+                        title={t("player.speed_up")}
+                        onClick={() => applyRate(rateStep(rateRef.current, 0.05))}
+                        className="flex h-7 w-7 items-center justify-center rounded-[8px] text-tsecondary transition-colors hover:bg-white/[.08] hover:text-tprimary"
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                    {[0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((r) => (
                       <DropdownMenu.Item
                         key={r}
-                        onSelect={() => {
-                          const el = vrVideo.current ?? video.current;
-                          if (el) el.playbackRate = r;
-                          setRate(r);
-                        }}
+                        onSelect={() => applyRate(r)}
                         className={cn(
-                          "flex h-10 cursor-pointer items-center rounded-[10px] px-3 font-mono text-[12px] outline-none",
+                          "flex h-8 cursor-pointer items-center rounded-[10px] px-3 font-mono text-[12px] outline-none",
                           r === rate
                             ? "bg-white/[.08] text-tprimary"
                             : "text-tsecondary hover:bg-white/[.06] hover:text-tprimary",
                         )}
                       >
-                        {r}×
+                        {formatRate(r)}
                       </DropdownMenu.Item>
                     ))}
+                    <p className="px-2 pb-1 pt-1 font-mono text-[9.5px] leading-relaxed text-ttertiary">
+                      {t("player.speed_hint")}
+                    </p>
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
@@ -1308,9 +1986,12 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
                   <FlipHorizontal size={18} />
                 </IconBtn>
               )}
-              <IconBtn label={t("player.up_next")} active={stripOpen} onClick={toggleStrip}>
-                <PanelRight size={18} />
-              </IconBtn>
+              {/* nothing to queue: the rail does not exist, so neither does the button */}
+              {queue.length > 1 && (
+                <IconBtn label={t("player.up_next")} active={stripOpen} onClick={toggleStrip}>
+                  <PanelRight size={18} />
+                </IconBtn>
+              )}
               {/* FIX 3: manual interface hide — mono tooltip + hotkey H */}
               <NavTooltip
                 label={t("player.hide_interface")}
@@ -1372,6 +2053,14 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
                 [t("viewer.info_size"), formatBytes(row.size)],
                 [t("viewer.info_date"), new Date(row.mtime).toLocaleString()],
                 [t("viewer.info_ext"), row.ext.toUpperCase()],
+                [
+                  t("viewer.info_bitrate"),
+                  // bytes × 8 / seconds; duration is exact after metadata, the
+                  // scan value is the first guess
+                  row.size > 0 && duration > 0
+                    ? `${((row.size * 8) / duration / 1_000_000).toFixed(1)} Mbps`
+                    : "—",
+                ],
               ].map(([label, value]) => (
                 <div key={label} className="flex gap-3">
                   <dt className="w-24 shrink-0 uppercase tracking-[0.08em] text-ttertiary">
@@ -1473,6 +2162,26 @@ export function VideoPlayer({ row }: { row: MediaRow }) {
                 onClick={() => {
                   setOverflowOpen(false);
                   setColorOpen((o) => !o);
+                }}
+              />
+              {/* A–B repeat: one item that starts the segment or clears it */}
+              <OverflowItem
+                icon={<Repeat1 size={15} />}
+                label={ab ? t("player.ab_clear") : t("player.ab_start")}
+                active={!!ab}
+                onClick={() => {
+                  setOverflowOpen(false);
+                  abLoop();
+                }}
+              />
+              {/* live decoder numbers: fps, dropped frames, buffer ahead */}
+              <OverflowItem
+                icon={<Activity size={15} />}
+                label={t("player.stats")}
+                active={statsOpen}
+                onClick={() => {
+                  setOverflowOpen(false);
+                  setStatsOpen((o) => !o);
                 }}
               />
               {/* loop stays open so the check state is visible live */}

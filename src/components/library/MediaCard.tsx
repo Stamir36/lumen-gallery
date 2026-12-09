@@ -8,7 +8,9 @@ import {
   Clipboard,
   Eye,
   FolderOpen,
+  FolderSearch,
   Heart,
+  PencilLine,
   Play,
   SquareArrowOutUpRight,
   Star,
@@ -16,6 +18,8 @@ import {
   Unplug,
 } from "lucide-react";
 import { useContextMenu } from "@/state/contextMenu";
+import { useLibraryUi } from "@/state/library-ui";
+import { useRename } from "./RenameDialog";
 import { tauriAvailable } from "@/lib/assets";
 import { cn } from "@/lib/utils";
 import type { MediaRow } from "@/lib/api";
@@ -73,6 +77,8 @@ export const MediaCard = memo(function MediaCard({
   // Settings › Interface (F14): card lift + inner scale on hover, default ON.
   // OFF = a still grid — only the gradient/chips reveal (no millimetre jump).
   const cardHover = useAppSettings((s) => s.cardHover);
+  // Settings › Appearance: a slowly rotating gradient edge on hover
+  const cardGlow = useAppSettings((s) => s.cardGlow);
   const isVideo = media.kind === "video";
   const [preview, setPreview] = useState(false);
   const [scrubFailed, setScrubFailed] = useState(false);
@@ -162,6 +168,31 @@ export const MediaCard = memo(function MediaCard({
           id: "system",
           items: [
             {
+              id: "go_folder",
+              label: t("menu.go_to_folder"),
+              icon: <FolderSearch size={15} />,
+              onSelect: () => {
+                // open the file's own directory INSIDE the library: same
+                // folders+contents view the explorer uses
+                const cut = Math.max(
+                  media.path.lastIndexOf("\\"),
+                  media.path.lastIndexOf("/"),
+                );
+                if (cut <= 0) return;
+                useLibraryUi.getState().setRoute({
+                  kind: "root",
+                  rootId: media.rootId,
+                  dir: media.path.slice(0, cut),
+                });
+              },
+            },
+            {
+              id: "rename",
+              label: t("menu.rename"),
+              icon: <PencilLine size={15} />,
+              onSelect: () => useRename.getState().openFor(media),
+            },
+            {
               id: "copy",
               label: t("menu.copy_path"),
               icon: <Clipboard size={15} />,
@@ -221,7 +252,9 @@ export const MediaCard = memo(function MediaCard({
 
   return (
     <div
-      className={cn("group relative h-full w-full select-none", media.offline && "opacity-80")}
+      // media-ink: the captions/chips printed ON the photo stay white even in
+      // the light theme (index.css maps the dark token set back inside)
+      className={cn("media-ink group relative h-full w-full select-none", media.offline && "opacity-80")}
       onPointerEnter={onEnter}
       onPointerLeave={stopPreview}
       onContextMenu={onContextMenu}
@@ -241,6 +274,8 @@ export const MediaCard = memo(function MediaCard({
           // F14: the lift + inner zoom are one setting — OFF = the card stays
           // put; the sheen + glow below still answer the pointer
           "hover:z-10",
+          // opt-in animated gradient edge (index.css .card-glow::after)
+          cardGlow && "card-glow",
           cardHover && "hover:-translate-y-0.5",
           // F9-hover: a REACTION, not a millimetre jump — soft accent glow
           // outside + a hairline accent edge, visible on any thumbnail

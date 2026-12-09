@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -10,6 +10,7 @@ import {
   Images as ImagesIcon,
   MonitorPlay,
   Search,
+  Shuffle,
   SquareCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -20,10 +21,15 @@ import { IconButton } from "@/components/ui/IconButton";
 import { GlassTopBar } from "@/components/ui/GlassTopBar";
 import { useLibraryUi, type SortKey } from "@/state/library-ui";
 import { useRootsStore } from "@/state/library";
+import { useRandomCollage } from "@/state/collage";
 import { Breadcrumbs } from "./Breadcrumbs";
+import { SearchField } from "./SearchField";
+import { RescanButton } from "./ScanStatus";
+import { useSearchDraft } from "@/lib/hooks";
 
 const SORTS: { key: SortKey; labelKey: string }[] = [
   { key: "date", labelKey: "topbar.sort_date" },
+  { key: "created", labelKey: "topbar.sort_created" },
   { key: "name", labelKey: "topbar.sort_name" },
   { key: "size", labelKey: "topbar.sort_size" },
   { key: "duration", labelKey: "topbar.sort_duration" },
@@ -48,32 +54,13 @@ export function LibraryTopBar({
   const { t } = useTranslation();
   const roots = useRootsStore((s) => s.roots);
   const route = useLibraryUi((s) => s.route);
+  // the results counter under the title still needs the committed query
   const q = useLibraryUi((s) => s.q);
-  const setQ = useLibraryUi((s) => s.setQ);
   const foldersView = useLibraryUi((s) => s.foldersView);
   const setFoldersView = useLibraryUi((s) => s.setFoldersView);
   const browse = useLibraryUi((s) => s.browse);
   const selectionMode = useLibraryUi((s) => s.selectionMode);
   const toggleSelectionMode = useLibraryUi((s) => s.toggleSelectionMode);
-  const searchRef = useRef<HTMLInputElement>(null);
-
-  // "/" focuses search from anywhere in the library (SPEC §6)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = document.activeElement;
-      const typing =
-        el instanceof HTMLInputElement ||
-        el instanceof HTMLTextAreaElement ||
-        (el instanceof HTMLElement && el.isContentEditable);
-      if (e.key === "/" && !typing) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
   const root = route.kind === "root" ? roots.find((r) => r.id === route.rootId) : undefined;
 
   return (
@@ -107,40 +94,10 @@ export function LibraryTopBar({
       }
       right={
         <>
-          <div className="relative">
-            <Search
-              size={15}
-              className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-ttertiary"
-            />
-            <input
-              ref={searchRef}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setQ("");
-                  e.currentTarget.blur();
-                }
-              }}
-              placeholder={t("topbar.search_placeholder")}
-              aria-label={t("topbar.search_placeholder")}
-              className="h-10 w-[min(340px,26vw)] rounded-pill bg-surface-2 pl-10 pr-10 text-sm text-tprimary outline-none transition-colors duration-[160ms] placeholder:text-ttertiary hover:bg-surface-3 focus:bg-surface-3"
-            />
-            {q ? (
-              <button
-                type="button"
-                aria-label={t("topbar.clear_search")}
-                onClick={() => setQ("")}
-                className="absolute right-3 top-1/2 -translate-y-1/2 font-mono text-[11px] text-ttertiary hover:text-tprimary"
-              >
-                esc
-              </button>
-            ) : (
-              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded-[6px] bg-white/[.06] px-1.5 font-mono text-[11px] text-ttertiary">
-                /
-              </span>
-            )}
-          </div>
+          <SearchField />
+
+          {/* files added on disk only appear after a scan — keep the trigger here */}
+          <RescanButton />
 
           {/* the folders/all scope is meaningless in explorer mode (it is the folders) */}
           {route.kind === "root" && browse !== "explorer" && (
@@ -156,6 +113,8 @@ export function LibraryTopBar({
           )}
 
           <SortMenu />
+
+          <RandomCollageButton />
 
           <SlideshowButton />
 
@@ -181,6 +140,21 @@ export function LibraryTopBar({
  * the current view straight out of the query cache, so what plays is exactly
  * what the grid was showing.
  */
+/**
+ * "Random collage": one click, four random images, right now. The candidates
+ * are the rows of the ACTIVE view, so the button lives in the bar but the grid
+ * does the picking (src/state/collage.ts carries the request between them).
+ */
+export function RandomCollageButton() {
+  const { t } = useTranslation();
+  const openRandom = useRandomCollage((s) => s.openRandom);
+  return (
+    <IconButton label={t("collage.random")} onClick={openRandom}>
+      <Shuffle size={18} />
+    </IconButton>
+  );
+}
+
 export function SlideshowButton() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -259,6 +233,11 @@ export function RailTitlebarCenter() {
   const { t } = useTranslation();
   const q = useLibraryUi((s) => s.q);
   const setQ = useLibraryUi((s) => s.setQ);
+  const [draft, setDraft] = useSearchDraft(q, setQ);
+  const clearSearch = () => {
+    setDraft("");
+    setQ("");
+  };
   const selectionMode = useLibraryUi((s) => s.selectionMode);
   const toggleSelectionMode = useLibraryUi((s) => s.toggleSelectionMode);
 
@@ -287,11 +266,11 @@ export function RailTitlebarCenter() {
           className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-ttertiary"
         />
         <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
-              setQ("");
+              clearSearch();
               e.currentTarget.blur();
             }
           }}
@@ -300,11 +279,11 @@ export function RailTitlebarCenter() {
           aria-label={t("topbar.search_placeholder")}
           className="h-10 w-full rounded-pill bg-surface-2 pl-10 pr-10 text-sm text-tprimary outline-none transition-colors duration-[160ms] placeholder:text-ttertiary hover:bg-surface-3 focus:bg-surface-3"
         />
-        {q ? (
+        {draft ? (
           <button
             type="button"
             aria-label={t("topbar.clear_search")}
-            onClick={() => setQ("")}
+            onClick={() => clearSearch()}
             className="absolute right-3 top-1/2 -translate-y-1/2 font-mono text-[11px] text-ttertiary hover:text-tprimary"
           >
             esc
@@ -316,7 +295,9 @@ export function RailTitlebarCenter() {
         )}
       </div>
       <SortMenu />
+      <RandomCollageButton />
       <SlideshowButton />
+      <RescanButton />
       <IconButton
         label={t("topbar.selection_mode")}
         aria-pressed={selectionMode}

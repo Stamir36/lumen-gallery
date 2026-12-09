@@ -25,6 +25,11 @@ import { FAB } from "@/components/ui/FAB";
 import { Slider } from "@/components/ui/Slider";
 import { GlassTopBar, TopBarTitle } from "@/components/ui/GlassTopBar";
 import { SidebarRail, type SidebarItem } from "@/components/ui/SidebarRail";
+import { TopNav } from "@/components/ui/TopNav";
+import { MainShell, type ShellLayout } from "@/components/layout/MainShell";
+import { ZenChrome } from "@/components/layout/ZenChrome";
+import { M3Shell } from "@/components/layout/M3Shell";
+import { EditorialShell } from "@/components/layout/EditorialShell";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import {
   Dialog,
@@ -138,7 +143,7 @@ function SectionsDemo({
             generous whitespace is part of the design.
           </div>
           <div className="mt-6 font-mono text-sm text-tprimary">
-            Space Grotesk (tnum) — 12,482 items · 00:04:32 · 3840×2160 · 60fps
+            Inter (tabular figures) — 12,482 items · 00:04:32 · 3840×2160 · 60fps
           </div>
         </GlassCard>
       </Section>
@@ -300,6 +305,120 @@ function SectionsDemo({
   );
 }
 
+/** every non-rail shell, previewed with the REAL components */
+type PreviewId = ShellLayout | "m3" | "editorial";
+const shellSpecs: { id: PreviewId; label: string; note: string }[] = [
+  { id: "classic", label: "Classic", note: "sidebar + library bar" },
+  { id: "topbar", label: "Top bar", note: "horizontal nav strip" },
+  { id: "panels", label: "Panels", note: "inset, two floating cards" },
+  { id: "zen", label: "Zen", note: "grid only, chrome floats" },
+  { id: "m3", label: "Material 3", note: "nav rail + app bar + FAB" },
+  { id: "editorial", label: "Editorial", note: "hero title + chips" },
+];
+
+/** the demo nav has no "current page"; mark one so the active indicator shows */
+const previewItems = sidebarItems.map((item, i) => (i === 1 ? { ...item, active: true } : item));
+
+const previewSidebar = (
+  <div className="flex h-full w-[112px] flex-col gap-1 bg-surface-1 p-2">
+    <span className="micro-label px-1 pb-1">Library</span>
+    {["Photos", "Favorites", "Albums", "Videos"].map((label, i) => (
+      <span
+        key={label}
+        className={
+          i === 0
+            ? "rounded-[8px] bg-[var(--md-secondary-container)] px-2 py-1.5 text-[11px] text-[var(--md-on-secondary-container)]"
+            : "rounded-[8px] px-2 py-1.5 text-[11px] text-tsecondary"
+        }
+      >
+        {label}
+      </span>
+    ))}
+  </div>
+);
+
+function ShellPreview({ spec }: { spec: (typeof shellSpecs)[number] }) {
+  return (
+    // min-w-0: a grid/flex item's auto min-width would let the nowrap nav
+    // strip stretch the frame past its column instead of scrolling inside it
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-[12.5px] font-medium text-tprimary">{spec.label}</span>
+        <span className="text-[11px] text-ttertiary">{spec.note}</span>
+      </div>
+      <div className="h-72 overflow-hidden rounded-card border border-hairline bg-canvas">
+        {(() => {
+          const id = spec.id;
+          const body = (
+            <div className="grid min-h-0 flex-1 grid-cols-4 content-start gap-1.5 overflow-hidden p-2">
+              {Array.from({ length: 8 }, (_, i) => (
+                <div key={i} className="shimmer-bg h-14 rounded-[6px]" />
+              ))}
+            </div>
+          );
+          if (id === "m3") {
+            return (
+              <M3Shell
+                title="Library"
+                count={84}
+                items={previewItems}
+                onAddLibrary={() => {}}
+                onSettings={() => {}}
+              >
+                {body}
+              </M3Shell>
+            );
+          }
+          if (id === "editorial") {
+            return (
+              <EditorialShell
+                title="Library"
+                count={84}
+                items={previewItems}
+                sizeLabel="84 ITEMS · 496 MB"
+                onAddLibrary={() => {}}
+                onSettings={() => {}}
+              >
+                {body}
+              </EditorialShell>
+            );
+          }
+          return (
+            <MainShell
+              layout={id}
+              className="h-full"
+              sidebar={previewSidebar}
+              topNav={<TopNav items={sidebarItems} onAddLibrary={() => {}} onSettings={() => {}} />}
+              header={
+                <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3">
+                  <span className="text-[12.5px] text-tprimary">Library</span>
+                  <span className="font-mono text-[10px] text-ttertiary">84</span>
+                </div>
+              }
+              footer={
+                <div className="flex h-7 shrink-0 items-center border-t border-hairline px-3 font-mono text-[10px] text-ttertiary">
+                  84 items · 496 MB
+                </div>
+              }
+              overlay={
+                <ZenChrome
+                  title="Library"
+                  count={84}
+                  items={sidebarItems}
+                  onAddLibrary={() => {}}
+                  onSettings={() => {}}
+                />
+              }
+            >
+              {body}
+            </MainShell>
+          );
+        })()}
+      </div>
+    </div>
+  );
+}
+
 function ExtraSections() {
   return (
     <>
@@ -373,6 +492,16 @@ function ExtraSections() {
               <div className="h-full w-[27%] rounded-pill bg-accent" />
             </div>
           </div>
+        </div>
+      </Section>
+
+      {/* 10 — every main layout, rendered with the SAME MainShell the app uses,
+          so a shell can be inspected without a library attached. */}
+      <Section index="10" title="Layouts · shell variants">
+        <div className="grid w-full gap-5 xl:grid-cols-2">
+          {shellSpecs.map((spec) => (
+            <ShellPreview key={spec.id} spec={spec} />
+          ))}
         </div>
       </Section>
     </>

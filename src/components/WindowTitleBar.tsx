@@ -44,7 +44,21 @@ export function DragRegion({ className }: { className?: string }) {
   );
 }
 
-/** Chunky window controls for a frameless Tauri window (DESIGN.md v2.2 §6.7). */
+/** Any control that must NOT start a window drag marks itself. */
+const NO_DRAG = "button, a, input, select, textarea, [role='slider'], [data-no-drag]";
+
+/**
+ * Chunky window controls for a frameless Tauri window (DESIGN.md v2.2 §6.7).
+ *
+ * DRAGGING (user report: "берусь за шапку — не срабатывает, только за краешек"):
+ * the old header only dragged on the narrow spacer between the clusters, so the
+ * wordmark side, the gap around the app actions and the header's own padding
+ * were dead. The WHOLE header is now the drag surface — one mousedown handler
+ * that ignores interactive controls — and the spacer is just layout. Manual
+ * `startDragging()` rather than the passive `data-tauri-drag-region` attribute,
+ * because the attribute only fires when the event target itself owns it (a
+ * nested span kills it), and having both doubled the call.
+ */
 export function WindowTitleBar({
   title = "LUMEN",
   leftAction,
@@ -85,13 +99,34 @@ export function WindowTitleBar({
   /** Swallow mousedown so controls never begin a window drag. */
   const stop = (e: React.MouseEvent) => e.stopPropagation();
 
+  const isInteractive = (target: EventTarget | null) =>
+    target instanceof Element && !!target.closest(NO_DRAG);
+
+  /** The whole header drags (empty stretches, padding, wordmark cluster). */
+  const startDrag = (e: React.MouseEvent) => {
+    if (!isDesktop || e.button !== 0) return;
+    if (isInteractive(e.target)) return;
+    e.preventDefault();
+    void win()?.startDragging();
+  };
+
+  const headerDoubleClick = (e: React.MouseEvent) => {
+    if (!isDesktop || isInteractive(e.target)) return;
+    void win()?.toggleMaximize();
+  };
+
   return (
-    <header className="flex h-14 shrink-0 items-center border-b border-hairline bg-surface-1">
+    <header
+      onMouseDown={startDrag}
+      onDoubleClick={headerDoubleClick}
+      className="flex h-14 shrink-0 select-none items-center border-b border-hairline bg-surface-1"
+    >
       {/* left cluster: app mark + wordmark + tiny version pill (BUGS 29.09:
           the hard-coded v0.1 disagreed with the About screen; the version now
           reads from APP_VERSION and lives in a quiet pill by the name).
-          Mousedown swallowed → never drags. */}
-      <div className="flex h-full items-center gap-3 px-4" onMouseDown={stop}>
+          The cluster is part of the drag surface — clicking the wordmark moves
+          the window like any native title bar; only the controls opt out. */}
+      <div className="flex h-full items-center gap-3 px-4">
         {leftAction ?? (
           <img
             src={appIcon}
@@ -118,25 +153,38 @@ export function WindowTitleBar({
           titlebar — one header for the whole screen. Swallowed mousedown so
           the controls never start a window drag. */}
       {center && (
-        <div className="flex h-full min-w-0 flex-1 items-center gap-2 px-4" onMouseDown={stop}>
+        <div
+          className="flex h-full min-w-0 flex-1 items-center gap-2 px-4"
+          data-no-drag
+          onMouseDown={stop}
+          onDoubleClick={stop}
+        >
           {center}
         </div>
       )}
 
-      {/* drag spacer — empty area only; drags the window via startDragging().
-          On mobile the OS owns window management, so this is a plain spacer
-          and no touch is swallowed by a drag handler. */}
-      <DragRegion />
+      {/* drag spacer — pure layout now: the header above owns the gesture */}
+      <div className="h-full min-w-6 flex-1" />
 
-      {/* app-level actions: kept out of the drag region */}
+      {/* app-level actions: kept out of the drag gesture */}
       {right && (
-        <div className="flex h-full shrink-0 items-center gap-2 pr-2" onMouseDown={stop}>
+        <div
+          className="flex h-full shrink-0 items-center gap-2 pr-2"
+          data-no-drag
+          onMouseDown={stop}
+          onDoubleClick={stop}
+        >
           {right}
         </div>
       )}
 
       {/* right cluster: window controls — desktop only, Android has none */}
-      <div className={cn("h-full items-center gap-0.5 pr-2", isDesktop ? "flex" : "hidden")}>
+      <div
+        className={cn("h-full items-center gap-0.5 pr-2", isDesktop ? "flex" : "hidden")}
+        data-no-drag
+        onMouseDown={stop}
+        onDoubleClick={stop}
+      >
         <button
           aria-label={t("titlebar.minimize")}
           title={t("titlebar.minimize")}

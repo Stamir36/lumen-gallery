@@ -38,9 +38,14 @@ export function computeJustifiedRows(
     const natural = (width - gap * (indices.length - 1)) / sum;
     const height = Math.min(targetH, natural);
     const widths = indices.map((i) => ratios[i] * height);
-    // Last cell absorbs rounding so the row ends flush with the gutter.
-    const used = widths.reduce((a, b) => a + b, 0) + gap * (indices.length - 1);
-    widths[widths.length - 1] = Math.max(1, widths[widths.length - 1] + (width - used));
+    // Last cell absorbs rounding so a FILLED row ends flush with the gutter.
+    // A tail row (natural > targetH) is capped at targetH and must keep its
+    // natural widths: adding the leftover there stretched a single leftover
+    // portrait to the full grid width (the bug this guard fixes).
+    if (natural <= targetH) {
+      const used = widths.reduce((a, b) => a + b, 0) + gap * (indices.length - 1);
+      widths[widths.length - 1] = Math.max(1, widths[widths.length - 1] + (width - used));
+    }
     return { indices, widths, height };
   };
 

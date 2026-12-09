@@ -148,6 +148,24 @@ pub fn run() {
       sql: db::MIGRATION_V8,
       kind: MigrationKind::Up,
     },
+    Migration {
+      version: 9,
+      description: "lumen_v9_path_search",
+      sql: db::MIGRATION_V9,
+      kind: MigrationKind::Up,
+    },
+    Migration {
+      version: 10,
+      description: "lumen_v10_favorite_folders",
+      sql: db::MIGRATION_V10,
+      kind: MigrationKind::Up,
+    },
+    Migration {
+      version: 11,
+      description: "lumen_v11_file_created",
+      sql: db::MIGRATION_V11,
+      kind: MigrationKind::Up,
+    },
   ];
 
   desktop_plugins(tauri::Builder::default())
@@ -166,7 +184,10 @@ pub fn run() {
       commands::rescan_root,
       commands::rescan_all,
       commands::list_media,
+      commands::rename_media,
       commands::list_folders,
+      commands::list_favorite_folders,
+      commands::set_folder_favorite,
       commands::library_stats,
       commands::library_summary,
       dupes::find_duplicates,
@@ -306,6 +327,26 @@ pub fn run() {
             }
 
             restore_watchers(&handle, &pool).await;
+
+            // v9: the SQL search column — once per database, before the first
+            // query can arrive (a search must see pre-update rows too).
+            match commands::backfill_path_lc(&pool).await {
+              Ok(0) => {}
+              Ok(n) => log::info!("path_lc backfilled: {n} row(s)"),
+              Err(e) => log::warn!("path_lc backfill failed: {e}"),
+            }
+
+            // v11: file birth times for the "appeared on disk" sort. Stats on
+            // every pre-migration row — background on purpose, so the first
+            // query is not held behind a few thousand filesystem calls.
+            let created_pool = pool.clone();
+            tauri::async_runtime::spawn(async move {
+              match commands::backfill_created(&created_pool).await {
+                Ok(0) => {}
+                Ok(n) => log::info!("created backfilled: {n} row(s)"),
+                Err(e) => log::warn!("created backfill failed: {e}"),
+              }
+            });
 
             // The frontend gates its first library query on this (S1.10):
             // migrations, writer, asset scope and watchers are all live now.

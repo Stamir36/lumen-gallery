@@ -72,6 +72,38 @@ async function invalidateAfterWrite() {
   await queryClient.invalidateQueries({ queryKey: ["folders"] });
 }
 
+/**
+ * A heart click must NOT refetch the whole library (9.4k rows): the cache was
+ * already patched optimistically. Only the pieces that really depend on
+ * `favorite` are invalidated — the summary count and the favourites view (a
+ * row that just lost its heart has to leave that view).
+ */
+async function syncFavoriteViews() {
+  await queryClient.invalidateQueries({ queryKey: ["library-summary"] });
+  await queryClient.invalidateQueries({ queryKey: ["media", "favorites"] });
+}
+
+/**
+ * Pin / unpin a folder. Folder favourites are their own table (you can pin a
+ * directory with zero media in it), so this is a plain awaited write plus a
+ * refetch of the one small list that reads it — no full-library invalidation.
+ */
+export async function setFolderFavorite(
+  rootId: number,
+  path: string,
+  favorite: boolean,
+): Promise<boolean> {
+  try {
+    await invoke<void>("set_folder_favorite", { rootId, path, favorite });
+    await queryClient.invalidateQueries({ queryKey: ["favorite-folders"] });
+    return true;
+  } catch (e) {
+    console.error("folder favorite failed", e);
+    toast.error(i18n.t("errors.action_failed"));
+    return false;
+  }
+}
+
 export async function setFavorite(ids: number[], favorite: boolean) {
   if (ids.length === 0) return;
   try {
@@ -130,7 +162,7 @@ export async function toggleFavorite(id: number): Promise<boolean> {
       [id],
     );
     if (affected === 0) throw new Error("row not found");
-    await invalidateAfterWrite();
+    await syncFavoriteViews();
     return true;
   } catch (e) {
     console.error("toggle favorite failed", e);
@@ -140,9 +172,12 @@ export async function toggleFavorite(id: number): Promise<boolean> {
   }
 }
 
-/** Trash is a DB flag in v1 (SPEC §8) — files are never touched. */
-export async function trashMedia(ids: number[]) {
-  if (ids.length === 0) return;
+/**
+ * Trash is a DB flag in v1 (SPEC §8) — files are never touched.
+ * Returns false when nothing was flagged, so callers keep the selection.
+ */
+export async function trashMedia(ids: number[]): Promise<boolean> {
+  if (ids.length === 0) return false;
   try {
     let affected = 0;
     for (const chunk of chunkIds(ids)) {
@@ -154,19 +189,21 @@ export async function trashMedia(ids: number[]) {
     if (affected === 0) {
       console.warn("trash touched 0 rows", ids.length);
       toast.error(i18n.t("errors.action_nothing"));
-      return;
+      return false;
     }
     await invalidateAfterWrite();
     toast.success(i18n.t("actions.trashed", { count: affected }));
+    return true;
   } catch (e) {
     console.error("trash failed", e);
     toast.error(i18n.t("errors.action_failed"));
+    return false;
   }
 }
 
 /** Unflag rows — instant, no rescan: the files never left the disk. */
-export async function restoreTrash(ids: number[]) {
-  if (ids.length === 0) return;
+export async function restoreTrash(ids: number[]): Promise<boolean> {
+  if (ids.length === 0) return false;
   try {
     let affected = 0;
     for (const chunk of chunkIds(ids)) {
@@ -175,39 +212,67 @@ export async function restoreTrash(ids: number[]) {
         chunk,
       );
     }
+    if (affected === 0) {
+      console.warn("restore touched 0 rows", ids.length);
+      toast.error(i18n.t("errors.action_nothing"));
+      return false;
+    }
     await invalidateAfterWrite();
     toast.success(i18n.t("trash.restored", { count: affected }));
+    return true;
   } catch (e) {
     console.error("restore failed", e);
     toast.error(i18n.t("errors.action_failed"));
+    return false;
   }
 }
 
 /**
  * "Delete forever" (P6): every file goes to the OS RECYCLE BIN through the
- * Rust `trash` crate — NEVER unlink. On success the DB row is dropped; a
- * per-file failure aborts with rows kept, so the library never loses track of
- * a file that still exists on disk.
+ * Rust `trash` crate — NEVER unlink.
+ *
+ * The command answers PER PATH instead of all-or-nothing: a batch can be half
+ * moved (an external drive refuses a file, another one is locked) and the old
+ * "Err on any failure" contract kept EVERY row, so the rows whose files were
+ * already in the bin turned into phantoms (broken thumbs, "nothing happened"
+ * on a second try). Now only the rows of files that really reached the bin are
+ * dropped, and the rest is reported.
  */
 export async function deleteForever(
   rows: { id: number; path: string }[],
   /** `silent` skips the per-call toast — a bulk pass reports once instead. */
   options: { silent?: boolean } = {},
-) {
-  if (rows.length === 0) return;
+): Promise<{ deleted: number; failed: number }> {
+  if (rows.length === 0) return { deleted: 0, failed: 0 };
   try {
-    await invoke<number>("trash_delete", { paths: rows.map((r) => r.path) });
+    const outcome = await invoke<{ deleted: string[]; failed: string[] }>("trash_delete", {
+      paths: rows.map((r) => r.path),
+    });
+    const gone = new Set(outcome.deleted);
+    const dropped = rows.filter((r) => gone.has(r.path));
     let affected = 0;
-    for (const chunk of chunkIds(rows.map((r) => r.id))) {
+    for (const chunk of chunkIds(dropped.map((r) => r.id))) {
       affected += await run(
         `DELETE FROM media WHERE id IN (${placeholderList(chunk.length)})`,
         chunk,
       );
     }
     await invalidateAfterWrite();
-    if (!options.silent) toast.success(i18n.t("trash.deleted", { count: affected }));
+    if (!options.silent) {
+      if (outcome.failed.length === 0) {
+        toast.success(i18n.t("trash.deleted", { count: affected }));
+      } else if (dropped.length === 0) {
+        toast.error(i18n.t("trash.some_failed", { count: outcome.failed.length }));
+      } else {
+        toast.warning(
+          i18n.t("trash.partial", { deleted: dropped.length, failed: outcome.failed.length }),
+        );
+      }
+    }
+    return { deleted: affected, failed: outcome.failed.length };
   } catch (e) {
     console.error("delete forever failed", e);
     toast.error(String(e));
+    return { deleted: 0, failed: rows.length };
   }
 }

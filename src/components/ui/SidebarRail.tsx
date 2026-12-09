@@ -29,12 +29,16 @@ export function SidebarRail({
   items,
   bottom,
   railBottom,
+  borderSide = "right",
   className,
 }: {
   items: SidebarItem[];
   bottom?: ReactNode;
   /** icons-only footer for the collapsed rail */
   railBottom?: ReactNode;
+  /** which edge carries the hairline — `panels` puts it inside a card that
+   *  already has a border */
+  borderSide?: "left" | "right" | "none";
   className?: string;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -45,8 +49,10 @@ export function SidebarRail({
     <TooltipProvider delayDuration={200}>
       <nav
         className={cn(
-          // solid surface-1 + right hairline (v2.2 chrome, no blur)
-          "flex h-full flex-col overflow-hidden border-r border-hairline bg-surface-1 transition-[width] duration-[160ms] ease-out",
+          // solid surface-1 + one hairline (v2.2 chrome, no blur)
+          "flex h-full flex-col overflow-hidden bg-surface-1 transition-[width] duration-[160ms] ease-out",
+          borderSide === "right" && "border-r border-hairline",
+          borderSide === "left" && "border-l border-hairline",
           wide ? "w-[260px]" : "w-16",
           className,
         )}
@@ -108,15 +114,17 @@ function SidebarRow({ item, wide }: { item: SidebarItem; wide: boolean }) {
   const row = (
     <button
       onClick={item.onSelect}
+      data-ripple=""
       className={cn(
-        "group flex h-11 w-full items-center gap-3 rounded-control px-3 text-left transition-all duration-[160ms] ease-out",
+        "m3-state group flex h-11 w-full items-center gap-3 rounded-full px-3 text-left",
+        "transition-[color,transform] duration-[var(--md-dur-short)] ease-[var(--md-ease-standard)]",
         // press feedback: the row answers the click with a small squeeze
         "active:scale-[.98] active:duration-75",
         item.active
-          ? // accent anchor: 14% tinted glass + accent icon + accent counter
-            "bg-accent/[.14] text-tprimary shadow-[inset_0_1px_0_var(--accent-soft)] [&_svg]:text-accent"
-          : // unified hover language: tonal fill + faint accent glow (§2/§11)
-            "text-tsecondary hover:bg-white/[.06] hover:text-tprimary hover:shadow-[0_0_0_1px_var(--accent-soft)]",
+          ? // M3 navigation-drawer item: secondary container + its on-colour
+            "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] [&_svg]:text-[var(--md-on-secondary-container)]"
+          : // M3: the state layer carries hover; content stays on-surface-variant
+            "text-[color:var(--md-on-surface-variant)] hover:text-[color:var(--md-on-surface)]",
         !wide && "justify-center px-0",
       )}
     >
@@ -132,7 +140,7 @@ function SidebarRow({ item, wide }: { item: SidebarItem; wide: boolean }) {
             <span
               className={cn(
                 "font-mono text-[11px]",
-                item.active ? "text-accent" : "text-ttertiary",
+                item.active ? "text-[color:var(--md-on-secondary-container)]" : "text-ttertiary",
               )}
             >
               {item.badge}

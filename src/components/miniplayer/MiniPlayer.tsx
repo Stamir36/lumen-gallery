@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { LogicalSize, PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
-import { Pause, ArrowLeft, PictureInPicture2, Play, RotateCcw, RotateCw, X } from "lucide-react";
+import {
+  Pause,
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  PictureInPicture2,
+  Pin,
+  PinOff,
+  Play,
+  RotateCcw,
+  RotateCw,
+  X,
+} from "lucide-react";
 import type { MediaRow } from "@/lib/api";
 import { useMediaSource } from "@/lib/mediaSource";
 import { tauriAvailable } from "@/lib/assets";
@@ -44,6 +58,41 @@ interface MiniPayload {
 
 const HIDE_AFTER_MS = 2_000;
 
+/** Three hand-sized presets; the mini window is a glance, not a second player */
+const SIZES = [
+  { w: 480, h: 270 },
+  { w: 640, h: 360 },
+  { w: 800, h: 450 },
+] as const;
+type SizeId = 0 | 1 | 2;
+/** persisted preferences (same origin as the main window, so localStorage) */
+const UI_KEY = "mini.ui";
+const BOUNDS_KEY = "mini.bounds";
+
+interface MiniBounds {
+  x: number | null;
+  y: number | null;
+  w: number;
+  h: number;
+}
+
+/** the stored placement, trusted only when it is a real window rectangle */
+function readBounds(): MiniBounds | null {
+  try {
+    const raw = localStorage.getItem(BOUNDS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const num = (v: unknown) =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    const w = num(parsed.w);
+    const h = num(parsed.h);
+    if (w === null || h === null || w <= 200 || h <= 100) return null;
+    return { x: num(parsed.x), y: num(parsed.y), w, h };
+  } catch {
+    return null;
+  }
+}
+
 /** mono timecode ("1:04 / 3:20") */
 function clock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -70,6 +119,12 @@ export default function MiniPlayer() {
   const [time, setTime] = useState(0);
   const [total, setTotal] = useState(0);
   const [chrome, setChrome] = useState(true);
+  /** hand-placed window: which size preset, pinned on top of other windows */
+  const [sizeId, setSizeId] = useState<SizeId>(1);
+  const [pinned, setPinned] = useState(true);
+  /** audio: the mini window owns its own volume (M, ↑ and ↓) */
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
   // HOVER must not move the fill (user note: "при наведении сразу становится
   // полным") — the scrubber publishes nothing on hover now. A future hover
   // preview bubble will reintroduce local state here.
@@ -132,6 +187,115 @@ export default function MiniPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload]);
 
+  // the window comes back exactly as it was left: size preset, pin and the
+  // hand-placed position; moves/resizes are written once the hand rests
+  useEffect(() => {
+    if (!tauriAvailable() || !isDesktop) return;
+    const win = getCurrentWindow();
+    let size: SizeId = 1;
+    let pin = true;
+    try {
+      const raw = localStorage.getItem(UI_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as { size?: number; pinned?: boolean };
+        size = saved.size === 0 || saved.size === 2 ? saved.size : 1;
+        pin = saved.pinned !== false;
+      }
+    } catch {
+      /* first run — the defaults above */
+    }
+    setSizeId(size);
+    setPinned(pin);
+    void win.setAlwaysOnTop(pin).catch(() => undefined);
+
+    const saved = readBounds();
+    if (saved) {
+      void win
+        .setSize(new PhysicalSize(Math.round(saved.w), Math.round(saved.h)))
+        .catch(() => undefined);
+      if (saved.x !== null && saved.y !== null) {
+        void win
+          .setPosition(new PhysicalPosition(Math.round(saved.x), Math.round(saved.y)))
+          .catch(() => undefined);
+      }
+    } else {
+      void win.setSize(new LogicalSize(SIZES[size].w, SIZES[size].h)).catch(() => undefined);
+    }
+
+    let timer: number | undefined;
+    const remember = (next: Partial<{ x: number; y: number; w: number; h: number }>) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        let prev: Record<string, number> = {};
+        try {
+          prev = JSON.parse(localStorage.getItem(BOUNDS_KEY) || "{}") as Record<string, number>;
+        } catch {
+          prev = {};
+        }
+        try {
+          localStorage.setItem(BOUNDS_KEY, JSON.stringify({ ...prev, ...next }));
+        } catch {
+          /* the placement just isn't remembered */
+        }
+      }, 450);
+    };
+    const offs: UnlistenFn[] = [];
+    void win
+      .onMoved(({ payload: pos }) => remember({ x: pos.x, y: pos.y }))
+      .then((off) => offs.push(off))
+      .catch(() => undefined);
+    void win
+      .onResized(({ payload: size_ }) => remember({ w: size_.width, h: size_.height }))
+      .then((off) => offs.push(off))
+      .catch(() => undefined);
+    return () => {
+      window.clearTimeout(timer);
+      for (const off of offs) off();
+    };
+  }, []);
+
+  // the mini window's own audio, live: M and ↑↓ change these two
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.volume = volume;
+    el.muted = muted;
+  }, [volume, muted]);
+
+  const saveUi = (next: { size?: SizeId; pinned?: boolean }) => {
+    try {
+      localStorage.setItem(
+        UI_KEY,
+        JSON.stringify({ size: next.size ?? sizeId, pinned: next.pinned ?? pinned }),
+      );
+    } catch {
+      /* the preference just isn't remembered */
+    }
+  };
+
+  /** cycle S → M → L: the window is 16:9 at every step */
+  const cycleSize = () => {
+    const next = (((sizeId + 1) % 3) as SizeId);
+    setSizeId(next);
+    if (tauriAvailable() && isDesktop) {
+      void getCurrentWindow()
+        .setSize(new LogicalSize(SIZES[next].w, SIZES[next].h))
+        .catch(() => undefined);
+      // BOUNDS is written by the window's own `onResized` in PHYSICAL pixels —
+      // writing the logical preset here made the next launch restore half size
+    }
+    saveUi({ size: next });
+  };
+
+  const togglePin = () => {
+    const next = !pinned;
+    setPinned(next);
+    if (tauriAvailable() && isDesktop) {
+      void getCurrentWindow().setAlwaysOnTop(next).catch(() => undefined);
+    }
+    saveUi({ pinned: next });
+  };
+
   // Esc / the return button: report position, then close
   const handBack = () => {
     const el = videoRef.current;
@@ -159,6 +323,15 @@ export default function MiniPlayer() {
         el.currentTime = Math.min(el.duration || 0, el.currentTime + 5);
       } else if (e.key === "ArrowLeft") {
         el.currentTime = Math.max(0, el.currentTime - 5);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMuted(false);
+        setVolume((v) => Math.min(1, Math.round((v + 0.05) * 100) / 100));
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setVolume((v) => Math.max(0, Math.round((v - 0.05) * 100) / 100));
+      } else if (e.key === "m" || e.key === "M") {
+        setMuted((m) => !m);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -224,7 +397,7 @@ export default function MiniPlayer() {
   return (
     <div
       ref={shellRef}
-      className="relative flex h-screen w-screen select-none flex-col overflow-hidden bg-black text-tprimary"
+      className="media-ink relative flex h-screen w-screen select-none flex-col overflow-hidden bg-black text-tprimary"
       onPointerMove={poke}
       onPointerDown={poke}
     >
@@ -250,6 +423,8 @@ export default function MiniPlayer() {
           }}
           onLoadedMetadata={(e) => {
             setTotal(e.currentTarget.duration || 0);
+            e.currentTarget.volume = volume;
+            e.currentTarget.muted = muted;
             // start where the main player handed over
             if (payload && payload.positionMs > 0) {
               e.currentTarget.currentTime = payload.positionMs / 1000;
@@ -311,6 +486,28 @@ export default function MiniPlayer() {
             <div className="flex items-center gap-2 px-1">
               <PictureInPicture2 size={12} className="shrink-0 text-ttertiary" />
               <span className="min-w-0 flex-1 truncate text-[11px] text-tsecondary">{name}</span>
+              <button
+                type="button"
+                aria-label={pinned ? t("mini.unpin") : t("mini.pin")}
+                title={pinned ? t("mini.unpin") : t("mini.pin")}
+                aria-pressed={pinned}
+                onClick={togglePin}
+                className={cn(
+                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] transition-all duration-[160ms] hover:bg-white/[.08]",
+                  pinned ? "text-accent" : "text-tsecondary hover:text-tprimary",
+                )}
+              >
+                {pinned ? <Pin size={12} fill="currentColor" /> : <PinOff size={12} />}
+              </button>
+              <button
+                type="button"
+                aria-label={t("mini.size")}
+                title={t("mini.size")}
+                onClick={cycleSize}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] text-tsecondary transition-all duration-[160ms] hover:bg-white/[.08] hover:text-tprimary"
+              >
+                {sizeId === 2 ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              </button>
               <button
                 type="button"
                 aria-label={t("mini.close")}
@@ -421,6 +618,15 @@ export default function MiniPlayer() {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* always-visible hairline progress: the pill may hide after 2 s idle,
+          the position must not — a 2 px accent line on the window's edge */}
+      <div aria-hidden className="absolute inset-x-0 bottom-0 z-30 h-[2px] bg-white/10">
+        <div
+          className="h-full bg-accent transition-[width] duration-150 ease-linear"
+          style={{ width: `${progress * 100}%` }}
+        />
       </div>
     </div>
   );

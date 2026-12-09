@@ -47,6 +47,8 @@ export interface MediaRow {
   ext: string;
   size: number;
   mtime: number;
+  /** filesystem birth time — when the file appeared on this computer (0 = unknown) */
+  created: number;
   width: number | null;
   height: number | null;
   durationMs: number | null;
@@ -76,6 +78,22 @@ export interface FolderRow {
   coverId: number | null;
   coverThumb: string | null;
   coverColor: string | null;
+  /** at least one file sits deeper than this folder (tree chevron) */
+  hasChildren: boolean;
+}
+
+/** One folder pinned to Favourites (migration v10). */
+export interface FavoriteFolderRow {
+  id: number;
+  rootId: number;
+  rootPath: string;
+  rootLabel: string;
+  path: string;
+  name: string;
+  count: number;
+  coverId: number | null;
+  coverThumb: string | null;
+  coverColor: string | null;
 }
 
 /** Sidebar/status counters in one round trip. */
@@ -97,7 +115,7 @@ export interface ListMediaParams {
   dir?: string | null;
   /** filename substring search */
   q?: string;
-  sort?: "date" | "name" | "size" | "duration" | "added";
+  sort?: "date" | "name" | "size" | "duration" | "added" | "created";
   desc?: boolean;
   /** show media inside excluded folders (Settings › Appearance), default false */
   includeExcluded?: boolean;
@@ -155,11 +173,17 @@ export const api = {
     return rows.map((r) => ({
       ...r,
       mtime: secondsToMs(r.mtime),
+      created: secondsToMs(r.created ?? 0),
       addedAt: secondsToMs(r.addedAt),
     }));
   },
+  /** Renames the file on disk; returns its new absolute path. */
+  renameMedia: (id: number, name: string) => invoke<string>("rename_media", { id, name }),
   listFolders: (rootId: number, dir: string | null) =>
     invoke<FolderRow[]>("list_folders", { rootId, dir }),
+  listFavoriteFolders: () => invoke<FavoriteFolderRow[]>("list_favorite_folders"),
+  setFolderFavorite: (rootId: number, path: string, favorite: boolean) =>
+    invoke<void>("set_folder_favorite", { rootId, path, favorite }),
   librarySummary: () => invoke<LibrarySummary>("library_summary"),
   libraryStats: () => invoke<[number, number]>("library_stats"),
   cancelScan: (rootId: number) => invoke<void>("cancel_scan", { rootId }),

@@ -20,12 +20,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { initI18n, readSavedLang, applyCursorPreference, applyCustomCursorPreference } from "./i18n";
 import { tauriAvailable } from "./lib/assets";
 import { applyCachedAccent } from "./lib/accent";
+import { installRipple } from "./lib/ripple";
 import { initScanListener, initOfflineListener } from "./state/library";
 import { queryClient } from "./lib/queryClient";
 import { useAppSettings } from "./lib/settings";
 import { MotionConfig } from "framer-motion";
 import { startPerfWatchdog } from "./lib/perf";
 import { ProfilerOverlay } from "./components/settings/ProfilerOverlay";
+import { ScanHud } from "./components/library/ScanStatus";
 import { initExternalOpen } from "./lib/externalOpen";
 import "./index.css";
 
@@ -54,6 +56,8 @@ document.addEventListener(
 // accent BEFORE the first paint (SQLite is the source of truth, the cached hex
 // only prevents a default-colour flash on launch — FIX 4a)
 applyCachedAccent();
+// Material 3 press ripple: one delegated listener for every [data-ripple] control
+installRipple();
 
 // subscribe to Rust scan-progress / root-offline events for the whole session
 // (a plain browser preview has no IPC — surface it, never leave it unhandled)
@@ -143,6 +147,9 @@ async function bootstrap() {
             {/* F5: the custom mini-player lives in its own frameless window */}
             <Route path="/miniplayer" element={<MiniPlayer />} />
           </Routes>
+          {/* right-side scan notification: every route, including Settings,
+              where a manual rescan used to give no feedback at all */}
+          <ScanHud />
           </MotionScope>
         </HashRouter>
         {/* P9 motion/density: three toasts is a stack, four is a wall. Older
@@ -155,13 +162,15 @@ async function bootstrap() {
           offset={18}
           closeButton={false}
           toastOptions={{
+            // M3 snackbar: the highest tonal container, shape small, elevation 3
             style: {
-              background: "var(--surface-2)",
-              border: "1px solid var(--border)",
-              color: "var(--text-primary)",
-              borderRadius: "var(--radius-control)",
-              boxShadow: "var(--shadow-popover)",
-              padding: "12px 14px",
+              background: "var(--md-surface-container-highest)",
+              border: "1px solid var(--md-outline-variant)",
+              color: "var(--md-on-surface)",
+              borderRadius: "var(--md-shape-m)",
+              boxShadow:
+                "0 4px 8px 3px rgba(0,0,0,.15), 0 1px 3px rgba(0,0,0,.3)",
+              padding: "12px 16px",
               fontSize: "13px",
             },
           }}

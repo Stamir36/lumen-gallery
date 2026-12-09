@@ -20,7 +20,7 @@ export type BrowseMode = "gallery" | "explorer";
  * Exactly one at a time — the directories used to be listed twice.
  */
 export type ExplorerLayout = "tree" | "grid";
-export type SortKey = "date" | "name" | "size" | "duration" | "added";
+export type SortKey = "date" | "name" | "size" | "duration" | "added" | "created";
 
 export type SmartView =
   | "all"

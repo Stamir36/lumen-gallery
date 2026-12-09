@@ -1,16 +1,13 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { invoke } from "@tauri-apps/api/core";
-import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { Clipboard, Eye, Folder, FolderOpen, FolderX } from "lucide-react";
+import { ArrowLeft, Folder, Home, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { api, type FolderRow } from "@/lib/api";
-import { tauriAvailable } from "@/lib/assets";
+import { type FolderRow } from "@/lib/api";
 import { enqueueThumbs, thumbSrc, useThumbStore } from "@/lib/thumbs";
-import { useFolders } from "@/lib/queries";
-import { useContextMenu } from "@/state/contextMenu";
+import { useFavoriteFolders, useFolders } from "@/lib/queries";
+import { setFolderFavorite } from "@/lib/mediaActions";
 import { useLibraryUi } from "@/state/library-ui";
+import { useFolderMenu } from "./useFolderMenu";
 
 /**
  * Explorer › GRID layout (S1.9): the subfolders of the open folder as WRAPPING
@@ -24,10 +21,14 @@ import { useLibraryUi } from "@/state/library-ui";
  */
 export function FolderGrid({
   rootId,
+  rootPath,
+  rootLabel,
   dir,
   enabled,
 }: {
   rootId: number;
+  rootPath: string;
+  rootLabel: string;
   dir: string | null;
   enabled: boolean;
 }) {
@@ -39,18 +40,162 @@ export function FolderGrid({
     if (error) console.error("list_folders failed:", error);
   }, [error]);
 
-  if (!data || data.length === 0) return null;
+  if (!data) return null;
+
+  const inside = dir !== null && dir.length > 0;
+  if (!inside && data.length === 0) return null;
+
+  return (
+    <div className="shrink-0 border-b border-hairline">
+      {/* WITHOUT this bar a folder opened from the cards had NO way back:
+          card mode has neither a tree nor breadcrumbs, so the only exit was
+          alt+← that nobody knows about */}
+      {inside && <FolderPathBar rootPath={rootPath} rootLabel={rootLabel} dir={dir} />}
+      {data.length > 0 && (
+        <div className="max-h-[38vh] overflow-y-auto">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4 px-9 py-4">
+            {data.map((folder) => (
+              <FolderCard
+                key={folder.path}
+                rootId={rootId}
+                folder={folder}
+                onOpen={() => openFolder(folder.path)}
+                countLabel={t("counts.media", { count: folder.count })}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Back / home / path for a folder opened in the CARD layouts (explorer cards and
+ * the gallery folder shelf). The tree has its own hierarchy and breadcrumbs live
+ * in the classic top bars; this is the missing way out of a nested folder here.
+ * Every ancestor is clickable, the last segment is where you are.
+ */
+function FolderPathBar({
+  rootPath,
+  rootLabel,
+  dir,
+}: {
+  rootPath: string;
+  rootLabel: string;
+  dir: string;
+}) {
+  const { t } = useTranslation();
+  const openFolder = useLibraryUi((s) => s.openFolder);
+  const goUp = useLibraryUi((s) => s.goUp);
+
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const rootTrim = rootPath.replace(/[\\/]+$/, "");
+  const rest = dir.startsWith(rootTrim) ? dir.slice(rootTrim.length) : dir;
+  const segments = rest.split(/[\\/]/).filter(Boolean);
+  const absolute = (upto: number) =>
+    `${rootTrim}${sep}${segments.slice(0, upto).join(sep)}`;
+
+  return (
+    <div className="flex h-12 shrink-0 items-center gap-1.5 px-9">
+      <button
+        type="button"
+        onClick={() => goUp(rootPath)}
+        aria-label={t("actions.up")}
+        title={t("actions.up")}
+        className="flex h-8 shrink-0 items-center gap-1.5 rounded-pill bg-white/[.07] pl-2 pr-3 text-[12px] text-tsecondary transition-colors duration-150 hover:bg-white/[.12] hover:text-tprimary"
+      >
+        <ArrowLeft size={15} />
+        {t("actions.back")}
+      </button>
+      <button
+        type="button"
+        onClick={() => openFolder(null)}
+        aria-label={t("actions.home")}
+        title={t("actions.home")}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-pill text-ttertiary transition-colors duration-150 hover:bg-white/[.07] hover:text-tprimary"
+      >
+        <Home size={14} />
+      </button>
+      <span aria-hidden className="h-4 w-px shrink-0 bg-hairline" />
+      <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+        <button
+          type="button"
+          onClick={() => openFolder(null)}
+          className="max-w-[160px] truncate rounded-[8px] px-1.5 py-1 text-ttertiary transition-colors duration-150 hover:bg-white/[.06] hover:text-tprimary"
+        >
+          {rootLabel}
+        </button>
+        {segments.map((seg, i) => {
+          const last = i === segments.length - 1;
+          return (
+            <span key={absolute(i + 1)} className="flex min-w-0 items-center gap-1.5">
+              <span className="text-white/25">{sep === "\\" ? "/" : sep}</span>
+              <button
+                type="button"
+                onClick={() => !last && openFolder(absolute(i + 1))}
+                disabled={last}
+                aria-current={last ? "location" : undefined}
+                className={cn(
+                  "max-w-[200px] truncate rounded-[8px] px-1.5 py-1 transition-colors duration-150",
+                  last
+                    ? "text-tprimary"
+                    : "text-tsecondary hover:bg-white/[.06] hover:text-tprimary",
+                )}
+              >
+                {seg}
+              </button>
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** A folder card renders the shelf, the favourites strip and nothing else. */
+export type FolderCardData = Pick<
+  FolderRow,
+  "path" | "name" | "count" | "coverId" | "coverThumb" | "coverColor"
+>;
+
+/**
+ * The Favourites smart view has no root of its own: pinned folders are shown
+ * above the media, across every library. Opening one routes straight to
+ * (root, path) — the same route the explorer uses.
+ */
+export function FavoriteFolderStrip() {
+  const { t } = useTranslation();
+  const { data, isPending } = useFavoriteFolders();
+  const setRoute = useLibraryUi((s) => s.setRoute);
+
+  if (isPending || !data || data.length === 0) return null;
 
   return (
     <div className="max-h-[38vh] shrink-0 overflow-y-auto border-b border-hairline">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4 px-9 py-4">
-        {data.map((folder) => (
+      <div className="flex items-center gap-2 px-9 pt-4">
+        <Star size={12} className="text-accent" fill="currentColor" />
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-ttertiary">
+          {t("explorer.favorites_title")}
+        </span>
+        <span className="font-mono text-[10px] text-ttertiary opacity-60">{data.length}</span>
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4 px-9 py-3">
+        {data.map((f) => (
           <FolderCard
-            key={folder.path}
-            rootId={rootId}
-            folder={folder}
-            onOpen={() => openFolder(folder.path)}
-            countLabel={t("counts.media", { count: folder.count })}
+            key={`${f.rootId}:${f.path}`}
+            rootId={f.rootId}
+            folder={{
+              path: f.path,
+              name: f.name,
+              count: f.count,
+              coverId: f.coverId,
+              coverThumb: f.coverThumb,
+              coverColor: f.coverColor,
+            }}
+            onOpen={() => setRoute({ kind: "root", rootId: f.rootId, dir: f.path })}
+            countLabel={t("counts.media", { count: f.count })}
+            subLabel={f.rootLabel || f.rootPath}
           />
         ))}
       </div>
@@ -58,108 +203,46 @@ export function FolderGrid({
   );
 }
 
-function FolderCard({
+export function FolderCard({
   rootId,
   folder,
   onOpen,
   countLabel,
+  subLabel,
 }: {
   rootId: number;
-  folder: FolderRow;
+  folder: FolderCardData;
   onOpen: () => void;
   countLabel: string;
+  /** optional second line ("Switch"): the favourites strip spans libraries */
+  subLabel?: string;
 }) {
-  // right-click menu (FIX 8): same actions as the kebab, one gesture away
   const { t } = useTranslation();
-  const openMenu = useContextMenu((s) => s.openMenu);
-  const qc = useQueryClient();
-
-  /** hide the whole subtree from the library and from the next scan (FIX 5) */
-  const exclude = () => {
-    void api
-      .excludeFolder(rootId, folder.path)
-      .then(async () => {
-        toast.success(t("menu.folder_excluded", { name: folder.name }));
-        await qc.invalidateQueries();
-      })
-      .catch((err) => {
-        console.error("exclude folder failed", err);
-        toast.error(String(err));
-      });
-  };
-
-  const onContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
-    openMenu({
-      x: e.clientX,
-      y: e.clientY,
-      title: folder.name,
-      mono: `${countLabel} · ${folder.path}`,
-      sections: [
-        {
-          id: "folder",
-          items: [
-            {
-              id: "open",
-              label: t("menu.folder_open"),
-              icon: <Eye size={15} />,
-              onSelect: onOpen,
-            },
-            {
-              id: "explorer",
-              label: t("menu.folder_explorer"),
-              icon: <FolderOpen size={15} />,
-              disabled: !tauriAvailable(),
-              onSelect: () => {
-                // same bug as the media card: "show in Explorer" must not be
-                // routed through the external player (open_external)
-                void invoke("reveal_path", { path: folder.path }).catch((err) =>
-                  toast.error(String(err)),
-                );
-              },
-            },
-            {
-              id: "copy",
-              label: t("menu.copy_path"),
-              icon: <Clipboard size={15} />,
-              onSelect: () => {
-                void navigator.clipboard
-                  .writeText(folder.path)
-                  .then(() => toast.success(t("menu.copied")))
-                  .catch(() => toast.error(t("menu.copy_failed")));
-              },
-            },
-          ],
-        },
-        {
-          id: "danger",
-          items: [
-            {
-              id: "exclude",
-              label: t("menu.folder_exclude"),
-              icon: <FolderX size={15} />,
-              danger: true,
-              onSelect: exclude,
-            },
-          ],
-        },
-      ],
-    });
-  };
+  const onFolderMenu = useFolderMenu(rootId);
+  const favorites = useFavoriteFolders();
+  const favorite = (favorites.data ?? []).some(
+    (f) => f.rootId === rootId && f.path === folder.path,
+  );
 
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      onContextMenu={onContextMenu}
-      aria-label={folder.name}
+    <div
+      onContextMenu={(e) => onFolderMenu(e, folder, onOpen, countLabel)}
       className={cn(
-        "hover-lift group w-full min-w-0 rounded-card bg-surface-1 p-2.5 text-left",
+        "hover-lift group relative w-full min-w-0 rounded-card bg-surface-1 p-2.5 text-left",
         // U6 — accent edge-glow under the card on hover: folders felt dead
         // next to media cards; the underline glow is one var, not a new color
-        "relative after:pointer-events-none after:absolute after:inset-x-6 after:bottom-0 after:h-px after:rounded-pill after:bg-accent after:opacity-0 after:shadow-[0_0_12px_var(--accent-soft)] after:transition-opacity after:duration-[160ms] hover:after:opacity-100",
+        "after:pointer-events-none after:absolute after:inset-x-6 after:bottom-0 after:h-px after:rounded-pill after:bg-accent after:opacity-0 after:shadow-[0_0_12px_var(--accent-soft)] after:transition-opacity after:duration-[160ms] hover:after:opacity-100",
       )}
     >
+      {/* full-card target, above the artwork but below the star: nested <button>
+          elements are invalid, so the card body is an overlay on a plain div */}
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={folder.name}
+        className="absolute inset-0 z-[1] rounded-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      />
+
       <div className="relative aspect-[16/10] w-full overflow-hidden rounded-[16px]">
         <FolderCover folder={folder} />
       </div>
@@ -169,12 +252,34 @@ function FolderCard({
           {folder.name}
         </span>
       </div>
-      <div className="px-1 pb-0.5 font-mono text-[11px] text-ttertiary">{countLabel}</div>
-    </button>
+      <div className="truncate px-1 pb-0.5 font-mono text-[11px] text-ttertiary">
+        {countLabel}
+        {subLabel ? ` · ${subLabel}` : ""}
+      </div>
+
+      <button
+        type="button"
+        aria-label={favorite ? t("menu.folder_unfavorite") : t("menu.folder_favorite")}
+        aria-pressed={favorite}
+        onClick={(e) => {
+          e.stopPropagation();
+          void setFolderFavorite(rootId, folder.path, !favorite);
+        }}
+        className={cn(
+          "absolute right-4 top-4 z-[2] flex h-8 w-8 items-center justify-center rounded-pill transition-all duration-[160ms]",
+          "bg-black/45 text-tsecondary backdrop-blur-sm hover:bg-black/70 hover:text-tprimary",
+          favorite
+            ? "text-accent opacity-100"
+            : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+        )}
+      >
+        <Star size={14} fill={favorite ? "currentColor" : "none"} />
+      </button>
+    </div>
   );
 }
 
-function FolderCover({ folder }: { folder: FolderRow }) {
+function FolderCover({ folder }: { folder: FolderCardData }) {
   // hooks are unconditional: -1 simply never has a cached thumb
   const state = useThumbStore((s) => s.thumbs[folder.coverId ?? -1]);
   // EVERY thumb path goes through thumbSrc (convertFileSrc) — a raw DB path in

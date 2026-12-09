@@ -2,8 +2,9 @@ import type { HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Chip v2: pill, glass tonal fill, mono for meta (duration, resolution,
- * res-fps-codec). 12px. No hairline — tonal fill only.
+ * Chip v3 — Material 3 ASSIST chip: small shape (8dp), 1dp outline, label
+ * emphasis, no fill and no blur. (Over-media metadata keeps the dark tonal
+ * recipe in `MonoChip`: a chip printed on a photo needs contrast, not M3.)
  */
 export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
   mono?: boolean;
@@ -12,8 +13,8 @@ export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
 
 /**
  * Mono chip for metadata printed OVER media (grid cards, list rows, offline
- * tiles). Same recipe everywhere = "mono chips unified" (§6/§10): dark tonal
- * fill, no blur — blur stays on the floating pills whitelist only.
+ * tiles). Dark tonal fill, no blur — blur stays on the floating pills
+ * whitelist only.
  */
 export function MonoChip({
   className,
@@ -24,7 +25,9 @@ export function MonoChip({
     <span
       className={cn(
         "inline-flex h-6 items-center rounded-pill px-2 font-mono text-[11px] tracking-[0.04em]",
-        tone === "media" ? "bg-black/55 text-white/90" : "bg-white/[.06] text-tsecondary",
+        // literal white, not `text-white`: this chip is printed on a PHOTO, so
+        // it must not follow the theme's ink flip (light "paper" scheme)
+        tone === "media" ? "bg-black/55 text-[rgba(255,255,255,0.9)]" : "bg-white/[.06] text-tsecondary",
         className,
       )}
       {...props}
@@ -36,11 +39,10 @@ export function Chip({ className, mono, accent, ...props }: ChipProps) {
   return (
     <span
       className={cn(
-        "inline-flex h-8 items-center rounded-pill bg-white/5 px-3 backdrop-blur-xl",
-        mono
-          ? "font-mono text-[12px] tracking-[0.04em]"
-          : "text-xs text-tsecondary",
-        accent ? "text-accent" : "text-tsecondary",
+        "inline-flex h-8 items-center gap-1.5 rounded-[var(--md-shape-s)] px-3",
+        "border border-[color:var(--md-outline-variant)] bg-transparent",
+        mono ? "font-mono text-[12px] tracking-[0.04em]" : "text-xs font-medium",
+        accent ? "text-[color:var(--md-primary)]" : "text-[color:var(--md-on-surface-variant)]",
         className,
       )}
       {...props}

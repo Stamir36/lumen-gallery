@@ -316,6 +316,9 @@ export default function DuplicatesPage() {
     setWorking(true);
     setBulk({ done: 0, total: groups.length });
     try {
+      // a batch can half-succeed (removable drive, locked file): count the
+      // refusals and report them once instead of claiming "all done"
+      let failed = 0;
       for (let i = 0; i < groups.length; i += 1) {
         const group = groups[i];
         const key = keyOf(group, i);
@@ -323,10 +326,16 @@ export default function DuplicatesPage() {
         const doomed = group.items
           .filter((it) => it.id !== kept)
           .map((it) => ({ id: it.id, path: it.path }));
-        if (doomed.length > 0) await deleteForever(doomed, { silent: true });
+        if (doomed.length > 0) {
+          failed += (await deleteForever(doomed, { silent: true })).failed;
+        }
         setBulk({ done: i + 1, total: groups.length });
       }
-      toast.success(t("dupes.bulk_done", { count: groups.length }));
+      if (failed > 0) {
+        toast.warning(t("trash.some_failed", { count: failed }));
+      } else {
+        toast.success(t("dupes.bulk_done", { count: groups.length }));
+      }
       setKeep({});
       setBulkArmed(false);
       await report.refetch();
@@ -592,7 +601,7 @@ export default function DuplicatesPage() {
                             </div>
                           )}
                           {isKept && (
-                            <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-gradient-to-t from-black/70 to-transparent pb-1.5 pt-4 font-mono text-[10px] uppercase tracking-[0.1em] text-white">
+                            <span className="absolute inset-x-0 bottom-0 media-ink flex items-center justify-center gap-1 bg-gradient-to-t from-black/70 to-transparent pb-1.5 pt-4 font-mono text-[10px] uppercase tracking-[0.1em] text-white">
                               {t("dupes.keep")}
                             </span>
                           )}

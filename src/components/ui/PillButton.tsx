@@ -2,21 +2,34 @@ import { forwardRef, type ButtonHTMLAttributes } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
+/**
+ * Material 3 buttons (full shape, 40dp height, label-large type).
+ *
+ * The variant names are the ones the app already uses — only their MATERIAL
+ * changed, so no call site had to move:
+ *   primary  → M3 filled  (primary / on-primary, elevation 1)
+ *   ghost    → M3 tonal   (secondary-container / on-secondary-container)
+ *   danger   → M3 error container (destructive but recoverable)
+ *   tonal / outlined / text → the remaining M3 emphases, available on demand
+ * Every variant carries the M3 state layer + press ripple.
+ */
 const pillButtonVariants = cva(
-  // Chunky pill h-44, tonal, pressed .97. NO hover translate lift — the
-  // jumping button read as instability (user note); shadow/bg carry hover.
-  "inline-flex h-11 items-center justify-center gap-2 rounded-pill px-6 text-sm font-medium " +
-    "transition-all duration-[160ms] ease-out " +
-    "active:scale-[.97] disabled:pointer-events-none disabled:opacity-40 select-none whitespace-nowrap",
+  "m3-state inline-flex h-11 items-center justify-center gap-2 rounded-full px-6 text-sm font-medium " +
+    "transition-[background-color,color,box-shadow,transform] duration-[var(--md-dur-short)] ease-[var(--md-ease-standard)] " +
+    "active:scale-[.98] disabled:pointer-events-none disabled:opacity-40 select-none whitespace-nowrap",
   {
     variants: {
       variant: {
-        // Primary: white bg + black text, elev-1, hover deepens the shadow
         primary:
-          "bg-white text-black shadow-elev1 hover:shadow-[0_12px_28px_rgba(0,0,0,.4),0_0_0_1px_var(--accent-soft)]",
-        // Ghost: tonal surface-2 (no border), hover surface-3
-        ghost: "bg-surface-2 text-tprimary hover:bg-surface-3",
-        danger: "bg-surface-2 text-danger hover:bg-surface-3",
+          "bg-[var(--md-primary)] text-[var(--md-on-primary)] " +
+          "shadow-[0_1px_2px_rgba(0,0,0,.3),0_1px_3px_1px_rgba(0,0,0,.15)] " +
+          "hover:shadow-[0_2px_6px_rgba(0,0,0,.35),0_1px_3px_1px_rgba(0,0,0,.2)]",
+        ghost: "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]",
+        tonal: "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]",
+        outlined:
+          "border border-[color:var(--md-outline)] bg-transparent text-[color:var(--md-primary)]",
+        text: "bg-transparent px-4 text-[color:var(--md-primary)]",
+        danger: "bg-[var(--md-error-container)] text-[var(--md-on-error-container)]",
       },
       size: {
         sm: "h-9 px-4 text-[13px]",
@@ -36,6 +49,7 @@ export const PillButton = forwardRef<HTMLButtonElement, PillButtonProps>(
   ({ className, variant, size, ...props }, ref) => (
     <button
       ref={ref}
+      data-ripple=""
       className={cn(pillButtonVariants({ variant, size }), className)}
       {...props}
     />

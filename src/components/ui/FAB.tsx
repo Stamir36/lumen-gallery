@@ -2,8 +2,10 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * FAB v2 (DESIGN.md v2 §7, §10): 56px, radius 20, glass elev-2,
- * hover glow. NO translate lift — the jump read as instability (user note).
+ * M3 FAB: 56×56, shape large (16dp), primary-container surface with
+ * on-primary-container content, elevation 3 — the Material 3 default FAB.
+ * State layer + ripple included; no translate lift (the jump read as
+ * instability — user note).
  */
 export interface FABProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;
@@ -15,11 +17,13 @@ export function FAB({ label, className, children, ...props }: FABProps) {
     <button
       aria-label={label}
       title={label}
+      data-ripple=""
       className={cn(
-        "glass inline-flex h-14 w-14 items-center justify-center rounded-[20px] " +
-          "text-accent transition-all duration-[160ms] ease-out " +
-          "shadow-elev1 hover:shadow-[0_12px_28px_rgba(0,0,0,.4),0_0_0_1px_var(--accent-strong),0_0_28px_-4px_var(--accent-soft)] " +
-          "active:scale-[.97]",
+        "m3-state inline-flex h-14 w-14 items-center justify-center rounded-[var(--md-shape-l)]",
+        "bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]",
+        "shadow-[0_4px_8px_3px_rgba(0,0,0,.15),0_1px_3px_rgba(0,0,0,.3)]",
+        "transition-[transform,box-shadow] duration-[var(--md-dur-short)] ease-[var(--md-ease-standard)]",
+        "active:scale-[.96]",
         className,
       )}
       {...props}

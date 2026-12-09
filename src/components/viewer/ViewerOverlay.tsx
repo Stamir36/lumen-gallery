@@ -125,7 +125,7 @@ export function ViewerOverlay() {
           // the dialog takes focus on open; a ring around the whole overlay is
           // noise, not feedback (its controls keep theirs)
           data-no-ring
-          className="fixed inset-0 z-[120] outline-none"
+          className="media-ink fixed inset-0 z-[120] outline-none"
         >
           <motion.div
             className="absolute inset-0 bg-black"

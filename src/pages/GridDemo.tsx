@@ -58,6 +58,7 @@ function mockRows(): MediaRow[] {
       ext: isVideo ? "mp4" : "jpg",
       size: 2_400_000 + i * 91_337,
       mtime: NOW.getTime() - dayOffset * DAY - i * 60_000,
+      created: NOW.getTime() - dayOffset * DAY - i * 60_000,
       width: w,
       height: h,
       durationMs: isVideo ? 42_000 + i * 1_500 : null,
@@ -116,7 +117,15 @@ export default function GridDemo() {
           emptyKind="media"
           onRetry={() => undefined}
           onAddLibrary={() => undefined}
-          folderZone={<FolderGrid rootId={1} dir={null} enabled={false} />}
+          folderZone={
+            <FolderGrid
+              rootId={1}
+              rootPath=""
+              rootLabel="Demo"
+              dir={null}
+              enabled={false}
+            />
+          }
         />
       </div>
       <StatusLine

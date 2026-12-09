@@ -1,6 +1,5 @@
 @import "@fontsource-variable/manrope";
-@import "@fontsource-variable/space-grotesk";
-@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/inter";
 @import "tailwindcss";
 
 /* ============ DESIGN.md v2 tokens as CSS vars ============ */
@@ -19,6 +18,51 @@
      preset (Settings › Appearance) repaints the whole UI without a rebuild */
   --accent-soft: rgba(110, 193, 255, 0.16);
   --accent-strong: rgba(110, 193, 255, 0.4);
+
+  /* ---------- Material 3 (Material You) roles ----------
+     Defaults below = the azure seed. `applyM3()` (src/lib/m3.ts) rewrites the
+     whole set from the user's accent before the first paint AND on every
+     accent change, so containers, outlines and surfaces follow the colour —
+     that is the dynamic-colour half of M3, not just a highlight swap. */
+  --md-primary: #6ec1ff;
+  --md-on-primary: #0b0b0e;
+  --md-primary-container: #1b4a68;
+  --md-on-primary-container: #d3ecff;
+  --md-secondary-container: #26343d;
+  --md-on-secondary-container: #dce8ef;
+  --md-tertiary-container: #2f3a55;
+  --md-on-tertiary-container: #dee6ff;
+  --md-surface: #0b0d10;
+  --md-surface-container-lowest: #07090b;
+  --md-surface-container-low: #15181c;
+  --md-surface-container: #1f2328;
+  --md-surface-container-high: #24282d;
+  --md-surface-container-highest: #2b3037;
+  --md-surface-variant: #353b42;
+  --md-on-surface: #f2f2f4;
+  --md-on-surface-variant: rgba(255, 255, 255, 0.62);
+  --md-outline: #8b9aa5;
+  --md-outline-variant: #3a444c;
+  --md-inverse-surface: #e6edf2;
+  --md-inverse-on-surface: #1a2024;
+  --md-error-container: #4d1414;
+  --md-on-error-container: #ffdad6;
+
+  /* M3 shape scale */
+  --md-shape-xs: 4px;
+  --md-shape-s: 8px;
+  --md-shape-m: 12px;
+  --md-shape-l: 16px;
+  --md-shape-xl: 28px;
+  --md-shape-full: 999px;
+
+  /* M3 motion (standard / emphasized, short / medium / long) */
+  --md-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --md-dur-short: 150ms;
+  --md-dur-medium: 250ms;
+  --md-dur-long: 400ms;
+
   --success: #3ecf8e;
   --danger: #ff5c5c;
   --warning: #f5b85c;
@@ -36,15 +80,19 @@
 
 /* ============ Tailwind v4 theme ============ */
 @theme {
-  --color-canvas: #0a0a0c;
-  --color-surface-1: #141518;
-  --color-surface-2: #1e2023;
-  --color-surface-3: #26282c;
-  --color-hairline: rgba(255, 255, 255, 0.06);
-  --color-hairline-hover: rgba(255, 255, 255, 0.12);
-  --color-tprimary: #f2f2f4;
-  --color-tsecondary: rgba(255, 255, 255, 0.62);
-  --color-ttertiary: rgba(255, 255, 255, 0.38);
+  /* var() (not literals): the M3 layer re-tints these at runtime from the
+     accent seed, so every bg-surface-* utility follows Material You */
+  --color-canvas: var(--canvas);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  /* hairline + text tokens are var()s for the same reason: `applyTheme()`
+     (src/lib/theme.ts) flips them for the light "paper" scheme */
+  --color-hairline: var(--border);
+  --color-hairline-hover: var(--border-hover);
+  --color-tprimary: var(--text-primary);
+  --color-tsecondary: var(--text-secondary);
+  --color-ttertiary: var(--text-tertiary);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
   --color-success: #3ecf8e;
@@ -57,10 +105,12 @@
   --radius-pill: 999px;
 
   --font-sans: "Manrope Variable", ui-sans-serif, system-ui, sans-serif;
-  /* technical micro-text: Space Grotesk (FIX 5) — see the tnum rule below */
-  --font-mono: "Space Grotesk Variable", ui-monospace, monospace;
-  /* reserved for player timecodes + raw file paths only */
-  --font-timecode: "JetBrains Mono Variable", ui-monospace, monospace;
+  /* technical micro-text (counters, chips, micro-labels, timecodes): Inter —
+     a clean sans with true tabular figures. There is no monospace family left
+     in the UI: the coded look came from Space Grotesk / JetBrains Mono in
+     labels and timecodes, and read as a developer tool in a photo app. */
+  --font-mono: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-timecode: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 
   --shadow-elev1: 0 8px 24px rgba(0, 0, 0, 0.35);
   --shadow-elev3: 0 12px 32px rgba(0, 0, 0, 0.55);
@@ -98,12 +148,11 @@ input, textarea, [contenteditable="true"] {
   -webkit-user-select: text !important;
 }
 
-/* ============ Typography v2.4 (FIX 5) ============
+/* ============ Typography v3 ============
    UI: Manrope. Technical micro-text (counters, chips, micro-labels, status,
-   table headers): Space Grotesk with TABULAR figures — a counter that shifts
-   width on every tick is the one thing that reads as broken.
-   JetBrains Mono survives ONLY for player timecodes and raw paths
-   (`.timecode`), where the fixed digit advance still beats everything else. */
+   timecodes): Inter with TABULAR figures — a counter that shifts width on
+   every tick is the one thing that reads as broken, and Inter's tnum is a
+   true sans figure set (no monospace "code" texture). */
 .font-mono,
 .timecode {
   font-variant-numeric: tabular-nums;
@@ -230,6 +279,51 @@ html[data-custom-cursor] [data-clickable]:active {
   background: var(--surface-3);
   box-shadow: var(--shadow-elev3);
 }
+
+/* ---------- Material 3 state layer ----------
+   M3 answers hover/focus/press with a tint of the control's OWN content colour
+   (8% / 10% / 10%) instead of swapping the background. One utility, so every
+   primitive reacts the same way. The overlay is a pseudo-element: no extra
+   markup, no re-render, and `overflow: hidden` keeps the ripple inside the
+   control's shape. */
+@utility m3-state {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--md-dur-short) var(--md-ease-standard);
+  }
+  &:hover::after { opacity: 0.08; }
+  &:focus-visible::after { opacity: 0.1; }
+  &:active::after { opacity: 0.1; }
+}
+
+/* M3 press ripple: created by src/lib/ripple.ts on [data-ripple] hosts */
+@keyframes m3-ripple {
+  from { transform: scale(0.2); opacity: 0.3; }
+  to { transform: scale(1); opacity: 0; }
+}
+.m3-ripple-wave {
+  position: absolute;
+  z-index: 0;
+  border-radius: var(--md-shape-full);
+  background: currentColor;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: m3-ripple var(--md-dur-long) var(--md-ease-standard) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .m3-ripple-wave { display: none; }
+}
+html[data-motion-off] .m3-ripple-wave { display: none; }
 
 /* hover: lift -2px + soft shadow + faint accent glow */
 @utility hover-lift {
@@ -362,6 +456,151 @@ html[data-motion-off] *::after {
   }
   .view-in,
   .nav-pop {
+    animation: none;
+  }
+}
+
+/* ============ Theme: the light "paper" scheme ============
+   `applyTheme()` (src/lib/theme.ts) writes the text/border/ink tokens and the
+   whole M3 role set; the rules below cover what a variable cannot express: the
+   dark glass recipe, the scrollbar tint, and the DARK ISLANDS that must stay
+   dark in a light theme. These are unlayered on purpose — unlayered CSS beats
+   every `@layer utilities` class, so `.glass` cannot win back its dark tint. */
+html[data-theme="paper"] ::-webkit-scrollbar-thumb { background: rgba(16, 19, 25, 0.16); }
+html[data-theme="paper"] ::-webkit-scrollbar-thumb:hover { background: rgba(16, 19, 25, 0.28); }
+
+html[data-theme="paper"] .glass,
+html[data-theme="paper"] .viewer-bar {
+  background: linear-gradient(180deg, rgba(252, 252, 254, 0.80), rgba(247, 248, 251, 0.70));
+  -webkit-backdrop-filter: blur(28px) saturate(1.2);
+  backdrop-filter: blur(28px) saturate(1.2);
+  border-color: rgba(16, 19, 25, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.70), 0 8px 24px rgba(16, 19, 25, 0.16);
+}
+/* ...and glass INSIDE a dark island keeps the dark recipe */
+html[data-theme="paper"] .media-ink .glass,
+html[data-theme="paper"] .media-ink .viewer-bar {
+  background: linear-gradient(180deg, rgba(14, 14, 18, 0.68), rgba(14, 14, 18, 0.55));
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* DARK ISLAND — a subtree that must ignore the light scheme: the viewer, the
+   player, the collage wall and every chip printed ON a photo. Restores the
+   white-overlay language, the dark ink, the dark surface ladder and the dark
+   M3 roles (theme.ts writes those under `--md-dark-*` while a light theme is
+   painted). Markup opt-in: `className="media-ink"`. */
+html[data-theme="paper"] .media-ink {
+  --color-white: #ffffff;
+  --color-black: #000000;
+  --text-primary: #f2f2f4;
+  --text-secondary: rgba(255, 255, 255, 0.62);
+  --text-tertiary: rgba(255, 255, 255, 0.38);
+  --border: rgba(255, 255, 255, 0.06);
+  --border-hover: rgba(255, 255, 255, 0.12);
+  --canvas: #0a0a0c;
+  --surface-1: #141518;
+  --surface-2: #1e2023;
+  --surface-3: #26282c;
+  --accent: var(--ink-accent);
+  --accent-soft: var(--ink-accent-soft);
+  --accent-strong: var(--ink-accent-strong);
+  --md-primary: var(--md-dark-primary);
+  --md-on-primary: var(--md-dark-on-primary);
+  --md-primary-container: var(--md-dark-primary-container);
+  --md-on-primary-container: var(--md-dark-on-primary-container);
+  --md-secondary-container: var(--md-dark-secondary-container);
+  --md-on-secondary-container: var(--md-dark-on-secondary-container);
+  --md-tertiary-container: var(--md-dark-tertiary-container);
+  --md-on-tertiary-container: var(--md-dark-on-tertiary-container);
+  --md-surface: var(--md-dark-surface);
+  --md-surface-container-lowest: var(--md-dark-surface-container-lowest);
+  --md-surface-container-low: var(--md-dark-surface-container-low);
+  --md-surface-container: var(--md-dark-surface-container);
+  --md-surface-container-high: var(--md-dark-surface-container-high);
+  --md-surface-container-highest: var(--md-dark-surface-container-highest);
+  --md-surface-variant: var(--md-dark-surface-variant);
+  --md-on-surface: var(--md-dark-on-surface);
+  --md-on-surface-variant: var(--md-dark-on-surface-variant);
+  --md-outline: var(--md-dark-outline);
+  --md-outline-variant: var(--md-dark-outline-variant);
+  --md-inverse-surface: var(--md-dark-inverse-surface);
+  --md-inverse-on-surface: var(--md-dark-inverse-on-surface);
+  --md-error-container: var(--md-dark-error-container);
+  --md-on-error-container: var(--md-dark-on-error-container);
+}
+
+/* the light scheme's shadows must not read as black smudges on paper */
+html[data-theme="paper"] {
+  --shadow-elev1: 0 8px 24px rgba(16, 19, 25, 0.10);
+  --shadow-elev3: 0 12px 32px rgba(16, 19, 25, 0.16);
+  --shadow-hover: 0 12px 28px rgba(16, 19, 25, 0.14);
+}
+
+/* ------------------------------------------------------------------ *
+ * Animated gradient edge (Settings › Appearance → "анимационная обводка")
+ *
+ * Border-only: a conic gradient is masked down to the padding ring, so the
+ * photo underneath stays untouched. A registered custom property animates the
+ * gradient's start angle (rotation) cheaply on the compositor; it is paused
+ * until the card is hovered, and off entirely with reduced motion or the
+ * app-wide micro-animation switch.
+ * ------------------------------------------------------------------ */
+@property --card-glow-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.card-glow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--card-glow-angle),
+    rgba(255, 93, 143, 0.9),
+    rgba(255, 209, 102, 0.85),
+    rgba(74, 222, 128, 0.85),
+    rgba(56, 189, 248, 0.9),
+    rgba(167, 139, 250, 0.9),
+    rgba(255, 93, 143, 0.9)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+  animation: card-glow-spin 6s linear infinite;
+  animation-play-state: paused;
+}
+
+.group:hover .card-glow::after,
+.card-glow:focus-visible::after {
+  opacity: 0.8;
+  animation-play-state: running;
+}
+
+@keyframes card-glow-spin {
+  to {
+    --card-glow-angle: 360deg;
+  }
+}
+
+html[data-motion-off] .card-glow::after {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-glow::after {
     animation: none;
   }
 }

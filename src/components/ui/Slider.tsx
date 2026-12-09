@@ -2,19 +2,16 @@ import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Soft Slider v2.5 (DESIGN.md §7, §10 — like the old settings screen):
- * 4px track, accent fill left, 18px white thumb with shadow, optional mono
- * value chip.
+ * Material 3 slider: 4dp track, PRIMARY-coloured active track, tonal inactive
+ * track, a 20dp primary thumb with elevation that grows on press. The native
+ * range stays invisible but is the first child (`peer`), so it keeps full
+ * keyboard semantics and can drive the drawn parts.
  *
- * v2.5 additions:
- *  - `variant="glass"` — for a control that sits ON blurred video (the player's
- *    colour sheet): the track becomes white/14 instead of opaque surface-2, so
- *    it reads as part of the glass pill rather than a dark groove in it, and the
- *    fill carries a soft accent glow.
- *  - `mark` — a neutral detent hairline (saturation: the 100% position). Sliders
- *    that have a "default" deserve to show it.
- *  - focus ring: the native range stays invisible but is now the FIRST child
- *    (`peer`), so the drawn thumb can show the 2px accent ring on :focus-visible.
+ * Kept from v2.5:
+ *  - `variant="glass"` — for a control that sits ON blurred video (the
+ *    player's colour sheet): the inactive track goes white/14 so it reads as
+ *    part of the glass pill rather than a dark groove in it.
+ *  - `mark` — a neutral detent hairline (e.g. saturation at 100%).
  */
 export interface SliderProps {
   value: number; // 0..100
@@ -64,8 +61,8 @@ export function Slider({
         />
         <div
           className={cn(
-            "pointer-events-none h-1 w-full rounded-pill",
-            glass ? "bg-white/[.14]" : "bg-surface-2",
+            "pointer-events-none h-1 w-full rounded-full",
+            glass ? "bg-white/[.14]" : "bg-[var(--md-surface-variant)]",
           )}
         />
         {mark !== undefined && (
@@ -75,22 +72,25 @@ export function Slider({
           />
         )}
         <div
-          className={cn(
-            "pointer-events-none absolute left-0 h-1 rounded-pill bg-accent",
-            glass && "shadow-[0_0_14px_rgba(110,193,255,.5)]",
-          )}
+          className="pointer-events-none absolute left-0 h-1 rounded-full bg-[var(--md-primary)]"
           style={{ width: `${pct}%` }}
         />
         <div
-          className="pointer-events-none absolute h-[18px] w-[18px] rounded-pill bg-white shadow-[0_2px_8px_rgba(0,0,0,.55)] transition-[box-shadow,transform] duration-[140ms] peer-active:scale-[1.12] peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-transparent"
-          style={{ left: `calc(${pct}% - 9px)` }}
+          className={cn(
+            "pointer-events-none absolute h-5 w-5 rounded-full bg-[var(--md-primary)]",
+            "shadow-[0_1px_3px_rgba(0,0,0,.4),0_1px_2px_rgba(0,0,0,.3)]",
+            "transition-[box-shadow,transform] duration-[var(--md-dur-short)]",
+            "peer-active:scale-[1.15]",
+            "peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-transparent",
+          )}
+          style={{ left: `calc(${pct}% - 10px)` }}
         />
       </div>
       {valueLabel && (
         <span
           className={cn(
-            "rounded-pill px-3 py-1 font-mono text-[12px] text-tsecondary",
-            glass ? "bg-white/[.08]" : "bg-surface-2",
+            "rounded-[var(--md-shape-s)] px-3 py-1 font-mono text-[12px] text-[color:var(--md-on-surface-variant)]",
+            glass ? "bg-white/[.08]" : "bg-[var(--md-surface-container-high)]",
           )}
         >
           {valueLabel}

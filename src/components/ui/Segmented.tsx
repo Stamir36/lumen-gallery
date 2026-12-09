@@ -3,17 +3,16 @@ import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
 /**
- * Chunky Segmented v2 (DESIGN.md v2 §7, §10): h-44 pill, glass bg,
- * active segment surface-3 + primary text, layout-animated thumb.
+ * M3 segmented button (Material 3): a full-shape track with an outline, one
+ * tonal container for the selected segment and state layers on the rest.
  *
- * Two knobs exist because the chunky form is the wrong tool in a page header:
+ * Two knobs survive from v2 because the chunky form is the wrong tool in a
+ * page header:
  *
- *  - `size="sm"` — 32px track. For control rows that sit next to a title, not
- *    for the primary choice on a screen.
- *  - `tone="quiet"` — the active segment is tonal (surface-3 + primary text)
- *    instead of the solid accent pill. Accent is a §3.3 anchor with a budget
- *    (3–5 per screen); a filter row is not worth one, and a bright pill in the
- *    corner of every tool page pulled the eye away from the content.
+ *  - `size="sm"` — 32px track for control rows next to a title.
+ *  - `tone="quiet"` — the selected segment uses secondary-container (M3's
+ *    tonal emphasis) instead of the filled primary pill. Accent is a budget
+ *    (3–5 anchors per screen) and a filter row is not worth one.
  */
 export interface SegmentedProps<T extends string> {
   options: { value: T; label: string; icon?: React.ReactNode }[];
@@ -42,13 +41,13 @@ export function Segmented<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex items-center rounded-pill",
-        // solid surface-2 track — NO blur (glass whitelist v2.2). The two sizes
-        // carry their own complete padding/gap sets: mixing a base `p-0.5`
-        // with a size `p-1` would leave the winner up to stylesheet order.
+        "inline-flex items-center rounded-full",
+        // M3 segmented track: a tonal container with a 1dp outline. ring (not
+        // border) so adding it never shifts the layout by a pixel.
+        "ring-1 ring-inset ring-[color:var(--md-outline-variant)]",
         small
-          ? "h-8 gap-0.5 bg-white/[.04] p-0.5"
-          : "h-11 gap-1 bg-surface-2 p-1",
+          ? "h-8 gap-0.5 bg-[var(--md-surface-container)] p-0.5"
+          : "h-11 gap-1 bg-[var(--md-surface-container)] p-1",
         className,
       )}
     >
@@ -59,15 +58,17 @@ export function Segmented<T extends string>({
             key={opt.value}
             role="tab"
             aria-selected={active}
+            data-ripple=""
             onClick={() => onChange(opt.value)}
             className={cn(
-              "relative inline-flex items-center rounded-pill transition-colors duration-[160ms] ease-out active:scale-[.97]",
+              "m3-state relative inline-flex items-center rounded-full",
+              "transition-colors duration-[var(--md-dur-short)] ease-[var(--md-ease-standard)] active:scale-[.97]",
               small ? "h-7 gap-1.5 px-3" : "h-10 gap-2 px-5",
               active
                 ? quiet
-                  ? "text-tprimary"
-                  : "text-[#0A0A0C]" // solid accent anchor: accent bg, canvas text
-                : "text-tsecondary hover:bg-white/[.08] hover:text-tprimary",
+                  ? "text-[color:var(--md-on-secondary-container)]"
+                  : "text-[color:var(--md-on-primary)]"
+                : "text-[color:var(--md-on-surface-variant)] hover:text-[color:var(--md-on-surface)]",
             )}
           >
             {active && (
@@ -75,10 +76,10 @@ export function Segmented<T extends string>({
                 layoutId={`segmented-${id}`}
                 transition={{ type: "spring", stiffness: 260, damping: 26 }}
                 className={cn(
-                  "absolute inset-0 rounded-pill",
+                  "absolute inset-0 rounded-full",
                   quiet
-                    ? "bg-surface-3 shadow-[inset_0_1px_0_rgba(255,255,255,.06)]"
-                    : "bg-accent shadow-[inset_0_1px_0_rgba(255,255,255,.35),0_4px_12px_var(--accent-strong)]",
+                    ? "bg-[var(--md-secondary-container)]"
+                    : "bg-[var(--md-primary)] shadow-[0_1px_3px_rgba(0,0,0,.3)]",
                 )}
               />
             )}

@@ -273,10 +273,13 @@ export function thumbSrc(path: string) {
  * generation storm that is the main-thread cost the user felt as a freeze.
  * Two guards now: (1) a per-query PROBE — a cached query that shares no id with
  * the batch (folder views, other filters, the other layout) returns untouched
- * without allocating anything; (2) a size cap, so one pass never maps an
- * unbounded row set.
+ * without allocating anything; (2) an allocation-free probe over EVERY row.
+ *
+ * The probe used to stop at 4000 rows, which silently broke the warm path on
+ * big libraries: a scan appends rows at the END of a date-sorted set, so the
+ * fresh ids almost always sat past the cap and no patch ever happened — tiles
+ * stayed on their placeholder until some unrelated refetch.
  */
-const PATCH_MAX_ROWS = 4_000;
 
 function patchCachedRows(ids: number[]) {
   if (ids.length === 0) return;
@@ -285,10 +288,10 @@ function patchCachedRows(ids: number[]) {
   queryClient.setQueriesData<MediaRow[]>({ queryKey: ["media"] }, (rows) => {
     if (!Array.isArray(rows) || rows.length === 0) return rows;
 
-    // cheap probe first: a Set lookup per row, no allocation
-    const probe = Math.min(rows.length, PATCH_MAX_ROWS);
+    // cheap probe first: a Set lookup per row, no allocation. It must cover
+    // the whole set — the batch may sit anywhere (see the note above).
     let hits = 0;
-    for (let i = 0; i < probe; i++) {
+    for (let i = 0; i < rows.length; i++) {
       if (wanted.has(rows[i].id)) hits++;
     }
     if (hits === 0) return rows;

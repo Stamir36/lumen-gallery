@@ -52,6 +52,7 @@ import {
 } from "@/components/settings/Primitives";
 import { NAV_TOGGLE_IDS, type NavToggleId } from "@/lib/settings";
 import { LayoutDiagram } from "@/components/settings/LayoutDiagram";
+import { THEMES } from "@/lib/theme";
 import { DiagramCard } from "@/components/settings/DiagramCard";
 import { api, formatBytes, type RootRow } from "@/lib/api";
 import { resetThumbs } from "@/lib/thumbs";
@@ -96,6 +97,56 @@ function LayoutCard({
       label={label}
       diagram={<LayoutDiagram kind={kind} active={active} />}
     />
+  );
+}
+
+/**
+ * Theme picker card: a two-tone swatch of the theme's own neutral ladder plus
+ * the live accent stripe — the accent is the seed in EVERY theme, so the card
+ * must not pretend otherwise.
+ */
+function ThemeCard({
+  bg,
+  surface,
+  label,
+  hint,
+  active,
+  onClick,
+}: {
+  bg: string;
+  surface: string;
+  label: string;
+  hint: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cn(
+        "group flex flex-col gap-2 rounded-[14px] border p-2 text-left transition-all duration-[160ms] ease-out active:scale-[.98]",
+        active
+          ? "border-accent/45 bg-accent/[.07]"
+          : "border-hairline hover:border-hairline-hover hover:bg-white/[.03]",
+      )}
+    >
+      <span
+        className="relative flex h-11 w-full overflow-hidden rounded-[8px] border border-hairline"
+        style={{ background: bg }}
+      >
+        <span className="absolute inset-y-1.5 left-1.5 w-3 rounded-[3px]" style={{ background: surface }} />
+        <span className="absolute inset-y-1.5 left-[26px] right-1.5 rounded-[3px]" style={{ background: surface }} />
+        <span className="absolute bottom-1.5 left-[26px] h-1 w-7 rounded-full bg-accent" />
+      </span>
+      <span className="flex flex-col gap-0.5">
+        <span className={cn("text-[12.5px] font-medium", active ? "text-tprimary" : "text-tsecondary")}>
+          {label}
+        </span>
+        <span className="text-[11px] leading-snug text-ttertiary">{hint}</span>
+      </span>
+    </button>
   );
 }
 
@@ -166,6 +217,8 @@ export function SettingsContent() {
   const setHoverCaptions = useAppSettings((s) => s.setHoverCaptions);
   const cardHover = useAppSettings((s) => s.cardHover);
   const setCardHover = useAppSettings((s) => s.setCardHover);
+  const cardGlow = useAppSettings((s) => s.cardGlow);
+  const setCardGlow = useAppSettings((s) => s.setCardGlow);
   const textSelection = useAppSettings((s) => s.textSelection);
   const setTextSelection = useAppSettings((s) => s.setTextSelection);
   const accent = useAppSettings((s) => s.accent);
@@ -173,6 +226,8 @@ export function SettingsContent() {
   const gridDensity = useAppSettings((s) => s.gridDensity);
   const setGridDensity = useAppSettings((s) => s.setGridDensity);
   const mainLayout = useAppSettings((s) => s.mainLayout);
+  const theme = useAppSettings((s) => s.theme);
+  const setTheme = useAppSettings((s) => s.setTheme);
   const setMainLayout = useAppSettings((s) => s.setMainLayout);
   const videoAutoplay = useAppSettings((s) => s.videoAutoplay);
   const setVideoAutoplay = useAppSettings((s) => s.setVideoAutoplay);
@@ -482,9 +537,27 @@ export function SettingsContent() {
               </div>
             </SettingRow>
 
-            <SettingRow label={t("settings.theme")}>
-              <span className="text-sm text-tsecondary">{t("settings.dark")}</span>
-            </SettingRow>
+            {/* named themes — each supplies the neutral ladder + polarity (the
+                "wallpaper" half of Material You); the accent stays the seed */}
+            <div className="border-t border-hairline py-4 first:border-t-0 first:pt-0">
+              <p className="text-sm text-tprimary">{t("settings.theme")}</p>
+              <p className="mb-3 mt-0.5 text-[12px] leading-snug text-ttertiary">
+                {t("settings.theme_hint")}
+              </p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+                {THEMES.map((preset) => (
+                  <ThemeCard
+                    key={preset.id}
+                    bg={preset.swatch.bg}
+                    surface={preset.swatch.surface}
+                    label={t(preset.labelKey)}
+                    hint={t(preset.hintKey)}
+                    active={theme === preset.id}
+                    onClick={() => void setTheme(preset.id)}
+                  />
+                ))}
+              </div>
+            </div>
 
             {/* accent presets — the swatch rewrites the CSS vars live, every
                 accent anchor in the app follows it */}
@@ -548,7 +621,7 @@ export function SettingsContent() {
               <p className="mb-3 mt-0.5 text-[12px] leading-snug text-ttertiary">
                 {t("settings.main_layout_hint")}
               </p>
-              <div className="flex gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <LayoutCard
                   kind="classic"
                   active={mainLayout === "classic"}
@@ -560,6 +633,36 @@ export function SettingsContent() {
                   active={mainLayout === "rail"}
                   label={t("settings.main_layout_rail")}
                   onClick={() => void setMainLayout("rail")}
+                />
+                <LayoutCard
+                  kind="topbar"
+                  active={mainLayout === "topbar"}
+                  label={t("settings.main_layout_topbar")}
+                  onClick={() => void setMainLayout("topbar")}
+                />
+                <LayoutCard
+                  kind="panels"
+                  active={mainLayout === "panels"}
+                  label={t("settings.main_layout_panels")}
+                  onClick={() => void setMainLayout("panels")}
+                />
+                <LayoutCard
+                  kind="zen"
+                  active={mainLayout === "zen"}
+                  label={t("settings.main_layout_zen")}
+                  onClick={() => void setMainLayout("zen")}
+                />
+                <LayoutCard
+                  kind="m3"
+                  active={mainLayout === "m3"}
+                  label={t("settings.main_layout_m3")}
+                  onClick={() => void setMainLayout("m3")}
+                />
+                <LayoutCard
+                  kind="editorial"
+                  active={mainLayout === "editorial"}
+                  label={t("settings.main_layout_editorial")}
+                  onClick={() => void setMainLayout("editorial")}
                 />
               </div>
             </div>
@@ -579,6 +682,12 @@ export function SettingsContent() {
               hint={t("settings.card_hover_hint")}
               on={cardHover}
               onChange={(v) => void setCardHover(v)}
+            />
+            <Toggle
+              label={t("settings.card_glow")}
+              hint={t("settings.card_glow_hint")}
+              on={cardGlow}
+              onChange={(v) => void setCardGlow(v)}
             />
             <Toggle
               label={t("settings.ui_motion")}
